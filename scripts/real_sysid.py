@@ -2,8 +2,11 @@
 
 Commanded (action) -> measured (observation.state), free-run from the commanded trajectory.
 Fit on episodes 0-34, held-out RMSE on episodes 35-49. Gripper excluded (see GRIPPER_NOTE).
-Usage: .venv/bin/python scripts/real_sysid.py   (CPU only; needs data/svla_so101_pickplace)
+Usage: .venv/bin/python scripts/real_sysid.py [--dataset svla|koch]   (CPU only)
+koch: lerobot koch_pick_place_1_lego from the sibling datasets/ folder; joint names are motor_0..motor_5
+(meta/info.json has robot_type 'unknown'; motor_5 is assumed to be the gripper, unverified).
 """
+import argparse
 import pathlib
 import sys
 import time
@@ -20,11 +23,16 @@ from reality_bridge.sysid.excitation import multisine  # noqa: E402
 from reality_bridge.sysid.fit import fit, with_values  # noqa: E402
 from reality_bridge.sysid.identifiability import (  # noqa: E402
     correlation_matrix, fim_spectrum, fisher_information, sensitivity_jacobian)
+from reality_bridge.sysid.lag import estimate_lag  # noqa: E402
 from reality_bridge.sysid.plant import lumped, simulate  # noqa: E402
 
-DATA = ROOT / "data" / "svla_so101_pickplace"
-N_FIT = 35  # first 35 episodes fit, last 15 held out
-JOINTS = {0: "shoulder_pan", 1: "shoulder_lift", 2: "elbow_flex", 3: "wrist_flex", 4: "wrist_roll"}
+SVLA_JOINTS = {0: "shoulder_pan", 1: "shoulder_lift", 2: "elbow_flex", 3: "wrist_flex", 4: "wrist_roll"}
+DATASETS = {
+    # n_fit: first n_fit episodes fit, the rest held out (70/30 split for both)
+    "svla": {"root": ROOT / "data" / "svla_so101_pickplace", "n_fit": 35, "n_total": 50, "joints": SVLA_JOINTS},
+    "koch": {"root": ROOT.parent / "datasets" / "koch_pick_place_1_lego", "n_fit": 71, "n_total": 102,
+             "joints": {j: "motor_%d" % j for j in range(5)}},
+}
 GRIPPER_NOTE = ("gripper (index 5) excluded: when grasping, the object blocks the follower, so measured "
                 "!= commanded regardless of the plant, and there is no contact or current signal")
 FREE = ["Kp", "Kd", "frictionloss"]
@@ -52,19 +60,21 @@ def hits_bound(p, n):
     return getattr(p, n) <= lo + tol or getattr(p, n) >= hi - tol
 
 
-def main():
+def main(dataset: str = "svla"):
     t0 = time.process_time()
+    cfg = DATASETS[dataset]
+    DATA, N_FIT, JOINTS = cfg["root"], cfg["n_fit"], cfg["joints"]
     if not DATA.exists():
-        print("real data not found at %s; see README 'Real data' for the download command" % DATA.relative_to(ROOT))
+        print("real data not found at %s; see README 'Real data' for the download command" % DATA)
         return 1
     DT = float(np.median(np.diff(load_lerobot_joint_log(DATA, 0)[0][0])))  # 1/30 s from timestamps
     start = np.array([[to_stored(qm[0] - qc[0]) for _, qc, qm in load_lerobot_joint_log(DATA, j)] for j in JOINTS])
-    print("start offset measured-minus-commanded at frame 0, all 50 episodes (stored units): %s" % ", ".join(
-        "%s mean=%.2f max|.|=%.2f" % (JOINTS[j], start[i].mean(), np.abs(start[i]).max()) for i, j in enumerate(JOINTS)))
-    print("dataset: %s; dt=%.6f s (median timestamp step); units: stored dataset units (unconfirmed; treated as degrees only for the rad conversion)" % (DATA.relative_to(ROOT), DT))
+    print("start offset measured-minus-commanded at frame 0, all %d episodes (stored units): %s" % (cfg["n_total"], ", ".join(
+        "%s mean=%.2f max|.|=%.2f" % (JOINTS[j], start[i].mean(), np.abs(start[i]).max()) for i, j in enumerate(JOINTS))))
+    print("dataset: %s; dt=%.6f s (median timestamp step); units: stored dataset units (unconfirmed; treated as degrees only for the rad conversion)" % (DATA, DT))
     print(GRIPPER_NOTE)
-    print("fit: episodes 0-%d (%d); held-out: episodes %d-49 (%d)\n" % (
-        N_FIT - 1, N_FIT, N_FIT, 50 - N_FIT))
+    print("fit: episodes 0-%d (%d); held-out: episodes %d-%d (%d)\n" % (
+        N_FIT - 1, N_FIT, N_FIT, cfg["n_total"] - 1, cfg["n_total"] - N_FIT))
 
     rows, pooled = {}, {}
     fim_rows = {}
@@ -96,6 +106,8 @@ def main():
         rows[name]["fit"] = {n: getattr(p, n) for n in FREE}
         rows[name]["bias_fit"] = pb.bias
         rows[name]["at_bound"] = [n for n in FREE if hits_bound(p, n)]
+        rows[name]["lag"], _ = estimate_lag([(c, m) for _, c, m in tr], max_lag=15)
+        rows[name]["kd_kp"] = p.Kd / p.Kp  # unit-scale invariant: Kp, Kd scale together under a stored-unit change
 
         # identifiability: FIM of the training data at the fitted point vs a multisine of the same duration
         sig = float(np.std(simulate(p, Qc_tr, DT)[0][M_tr] - Qm_tr[M_tr])) or 1e-12
@@ -114,7 +126,7 @@ def main():
         ms = multisine(n_tr * DT, DT, report.FIT_FREQS, seed=0, amp=0.5)
         fim_rows[name] = {"real": spectrum(Qc_tr, M_tr), "multisine": spectrum(ms, None)}
 
-    print("held-out RMSE (stored dataset units, free-run, 15 episodes), fitted params and bounds check")
+    print("held-out RMSE (stored dataset units, free-run, %d episodes), fitted params and bounds check" % (cfg["n_total"] - N_FIT))
     hdr = "%-14s %8s %8s %9s | %8s %8s %11s %12s %12s" % (
         "joint", "Kp", "Kd", "fric", "nominal", "fitted", "fit+bias", "state=action", "persistence")
     print(hdr)
@@ -127,6 +139,8 @@ def main():
     print("%-14s %8s %8s %9s | %8.3f %8.3f %11.3f %12.3f %12.3f" % (
         "pooled", "", "", "", P["nominal"], P["fitted"], P["fitted+bias"],
         P["state=action"], P["persistence"]))
+    print("dimensionless (unit-free): Kd/Kp [s], data lag [samples, argmin MSE over 0..15] and [ms]: %s" % "; ".join(
+        "%s Kd/Kp=%.4f lag=%d (%.0f ms)" % (n, rows[n]["kd_kp"], rows[n]["lag"], 1000 * rows[n]["lag"] * DT) for n in rows))
     print("bias ablation (fit+bias, bias units rad/s^2 under the pi/180 assumption): %s" % ", ".join(
         "%s=%.3f" % (n, rows[n]["bias_fit"]) for n in rows))
 
@@ -141,4 +155,6 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dataset", choices=sorted(DATASETS), default="svla")
+    sys.exit(main(ap.parse_args().dataset))
