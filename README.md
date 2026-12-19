@@ -59,12 +59,12 @@ sysid
 - [partial] Log adapter: LeRobot parquet only (`adapters.load_lerobot_joint_log`); no CSV, MCAP or Franka loader
 
 workspace
-- [ ] Parametric bimanual rigs
-- [ ] Vectorized FK/Jacobian and damped least-squares IK
-- [ ] Yoshikawa manipulability, overlap volume, capsule self-collision
-- [ ] Camera occlusion study
-- [ ] Tsai-Lenz AX=XB hand-eye calibration
-- [ ] Pareto optimizer over mounting parameters
+- [partial] Symmetric two-arm rig, separation d and yaw psi from the base-to-base line (0 = arms face each other, 90 = both face the task) only; no pedestal height, tilt or fore-aft offset (`workspace/mounting.py`; tests: far-apart arms give 0%, identical arms equal single-arm coverage, grid best is at least every entry)
+- [partial] Placeholder pitch-plus-pan arm FK returning all joint origins, joint sampling, voxel occupancy (`workspace/reach.py`; tests: zero-pitch position, two-link annulus, Monte Carlo area within 3%, 3D reach bound, seed determinism). No Jacobian and no damped least-squares IK
+- [partial] Task-box overlap fraction on a reach grid (`workspace/mounting.py`); the value is sample-limited (see the measured section). No Yoshikawa index, no isotropy, no capsule self-collision
+- [partial] Pinhole visibility and sphere-approximated arm occlusion, scored over sampled postures (`workspace/camera.py`; tests: behind-camera, on-axis, straddling and shifted capsule, empty-scene coverage). No wrist or handover cameras, no ablation beyond the demo ring
+- [x] AX=XB hand-eye calibration, Park-Martin (`workspace/handeye.py`, not Tsai-Lenz; tests: zero-noise recovery, output is a rigid transform, error grows with noise on a seed mean). Synthetic data only
+- [ ] Pareto optimizer over mounting parameters (not built; the grid argmax in `mounting.py` is not a Pareto front)
 
 arena
 - [x] Wilson score interval (`arena/metrics.py`; known-value test, 50/100 gives (0.4038, 0.5962); rejects k outside [0, n] and n <= 0 with ValueError)
@@ -344,6 +344,17 @@ Reading the numbers (sysid core):
 - **Arena metrics.** `mmrv` counts a sim tie (ds == 0) against a real difference as a violation (ds*dr <= 0). This is the convention requested for this repo; it was not checked against SIMPLER's source, which is not available offline. `mcnemar_exact(b, c)` is the two-sided exact binomial test; `mcnemar_exact(7, 2) = 0.1797` equals `scipy.stats.binomtest(2, 9).pvalue`.
 
 Pytest: `.venv/bin/python -m pytest -q` gives `56 passed in 15.95s` (last run; wall time varies between runs) (49 earlier tests plus 7 for the joint driver and exporters) (the real-data shape test runs because `data/` is present; the MuJoCo tests run because the `sim` extra is installed).
+
+## Workspace study (placeholder geometry, synthetic)
+
+Command: `.venv/bin/python scripts/workspace_demo.py` (seed 0; two runs gave identical stdout). The arm is a placeholder pitch-plus-pan chain with 0.10 m links and 0.10 m shoulder height, not SO-101 dimensions, so the numbers below describe that placeholder only.
+
+- Reach: 3D tool-tip volume 88.08 L, unclipped (400,000 samples, 0.01 m voxels; includes tips below the table plane, down to about -0.2 m); planar sagittal reach area 0.2319 m^2.
+- Bimanual mount: grid of 21 separations (0.10 to 0.50 m) by 19 yaws psi (0 to 90 deg; 0 = arms face each other, 90 = both face the task), 405 task points. Seed 0, 400k samples: best d = 0.10 m, psi = 25 deg, overlap 48.6% of the task box (left-only 55.8%, right-only 55.3%). Overlap falls with d overall, but not monotonically (30 of 380 separation steps increase, by at most 5.4 points). The optimum sits on the lower edge of the grid in all four runs below; no self-collision check bounds d.
+  - Sample sensitivity: the best yaw moves with the reach seed (seed 1: psi 75 deg, 47.2%; seed 2: psi 30 deg, 46.4%) and overlap rises with sample count (seed 0 at 1.6M samples: psi 5 deg, 58.8%). The yaw optimum is not resolved at 400k samples and the overlap level is an undersampled estimate; the 48.6% is not a converged value.
+- Camera (30 arm postures, 2 arms, 18 spheres each, radius 0.02 m): overhead 99.0% visible and unoccluded (100.0% with no occluders), side-left 99.1% (100.0%), front-low 58.0% (100.0%). Best of a 16-camera ring: 99.8%. Occlusion, not field of view, causes the front-low loss; the other two lose about 1%.
+- Hand-eye, Park-Martin, 20 synthetic motions, mean over 30 seeds, noise is the std of rotation (deg) and translation (mm) on every relative motion A_i and B_i (not absolute robot or camera poses): level 0.1 gives 0.069 deg and 0.147 mm; 0.3 gives 0.208 deg and 0.441 mm; 1.0 gives 0.692 deg and 1.480 mm; 3.0 gives 2.072 deg and 4.559 mm. Zero noise recovers X to below 1e-6 deg in the test.
+- Figures: `assets/workspace_overlap.png`, `assets/workspace_camera_occlusion.png`, `assets/workspace_hand_eye_error.png`.
 
 ## Pending physical hardware
 
