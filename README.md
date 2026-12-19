@@ -10,18 +10,25 @@ flowchart LR
     fit --> idf[sysid.identifiability]
     fit --> rep[sysid.report]
     fit --> unc[sysid.uncertainty: DE, multistart, bootstrap]
-    met[arena.metrics]
+    met[arena.metrics: Wilson, bootstrap, Pearson, Elo, McNemar]
+    reach[workspace.reach] --> mnt[workspace.mounting]
+    reach --> man[workspace.manipulability: Yoshikawa]
+    mnt --> par[workspace.pareto]
+    cam[workspace.camera]
+    hand[workspace.handeye]
   end
   subgraph synthetic [Synthetic MuJoCo check, optional extra sim]
     mjj[sysid.mj_joint] --> arena1[arena.one_dof]
+    arena1 --> blind[arena.blind: seeded labels, unblinding, Elo, McNemar]
+    met --> blind
   end
   subgraph joints [Multi-joint driver, svla]
     jf[sysid.joints.fit_joint] --> exp[sysid.export: MJCF, JSON, YAML]
     jf --> plot[assets/sim_vs_real_heldout.png]
   end
   subgraph planned [Planned]
-    ws[workspace: FK/Jacobian/IK, Pareto, hand-eye]
     suite[MuJoCo task suite and domain-shift twins]
+    fail[failure taxonomy, regression diff report]
   end
 ```
 
@@ -52,7 +59,8 @@ sysid
 - [x] MuJoCo 1-DoF joint generated from PlantParams (`sysid/mj_joint.py`; tests: XML tokens, exact match with damping=0, bounded gap with damping, friction parity, determinism)
 - [x] Finite-difference sensitivity Jacobian, FIM eigen-spectrum with condition number and smallest-eigenvalue direction, correlation matrix, Cramér-Rao std over identifiable directions, rank-deficiency flags (`sysid/identifiability.py`; tests: collinear pair flagged, armature degeneracy flagged, well-conditioned set not flagged, CR excludes dropped direction)
 - [x] Held-out before/after report on a synthetic pseudo-real plant, noise-only and with model mismatch (`sysid/report.py`; smoke assertions, same-seed determinism test)
-- [ ] Bootstrap CIs on held-out error
+- [x] Excitation phase search: 16 candidate multisine phase seeds, pick the one maximizing the min normalized FIM eigenvalue at the nominal prior on the training excitation (`sysid/report.py:design_scores`, `design_seed`; test: chosen seed is the argmax over candidates). Frequencies are fixed; only phases are searched. No held-out or truth data is used
+- [ ] Bootstrap CIs on held-out error (not built)
 - [x] Exporters: standalone MJCF model per joint (`sysid/export.py:mjcf_model`; tests: identified values present, replay of the exported MJCF in MuJoCo matches `mj_joint.simulate_mj` to 1e-12 on a synthetic trajectory; the real-data replay is in the six-joint section), JSON and plain YAML (`to_dict`, `to_json`, `to_yaml`; tests: exact YAML text, JSON round trip). Not done: an Isaac Sim SysID schema, and no external importer has read these files
 - [x] Multi-joint fit driver: all six SO-101 joints in one command with a summary table (`scripts/fit_all_joints.py`, `sysid/joints.py`; tests: synthetic lumped recovery within 3%, held-out improvement, real arm-joint held-out improvement when data is present)
 - [x] Sim-vs-real trajectory plot on a held-out episode, six joints (`assets/sim_vs_real_heldout.png`, written by `scripts/fit_all_joints.py`; visual check only, no pixel test)
@@ -60,11 +68,12 @@ sysid
 
 workspace
 - [partial] Symmetric two-arm rig, separation d and yaw psi from the base-to-base line (0 = arms face each other, 90 = both face the task) only; no pedestal height, tilt or fore-aft offset (`workspace/mounting.py`; tests: far-apart arms give 0%, identical arms equal single-arm coverage, grid best is at least every entry)
-- [partial] Placeholder pitch-plus-pan arm FK returning all joint origins, joint sampling, voxel occupancy (`workspace/reach.py`; tests: zero-pitch position, two-link annulus, Monte Carlo area within 3%, 3D reach bound, seed determinism). No Jacobian and no damped least-squares IK
-- [partial] Task-box overlap fraction on a reach grid (`workspace/mounting.py`); the value is sample-limited (see the measured section). No Yoshikawa index, no isotropy, no capsule self-collision
+- [partial] Placeholder pitch-plus-pan arm FK returning all joint origins, joint sampling, voxel occupancy (`workspace/reach.py`; tests: zero-pitch position, two-link annulus, Monte Carlo area within 3%, 3D reach bound, seed determinism). Finite-difference Jacobian (see manipulability below); no damped least-squares IK
+- [partial] Task-box overlap fraction on a reach grid (`workspace/mounting.py`); the value is sample-limited (see the measured section). No isotropy index, no capsule self-collision
 - [partial] Pinhole visibility and sphere-approximated arm occlusion, scored over sampled postures (`workspace/camera.py`; tests: behind-camera, on-axis, straddling and shifted capsule, empty-scene coverage). No wrist or handover cameras, no ablation beyond the demo ring
 - [x] AX=XB hand-eye calibration, Park-Martin (`workspace/handeye.py`, not Tsai-Lenz; tests: zero-noise recovery, output is a rigid transform, error grows with noise on a seed mean). Synthetic data only
-- [ ] Pareto optimizer over mounting parameters (not built; the grid argmax in `mounting.py` is not a Pareto front)
+- [x] Pareto front (non-dominated sort) over mounting parameters, maximizing task overlap and rig reach volume (`workspace/pareto.py`, `mounting.rig_objectives`, `scripts/workspace_demo.py:pareto_study`; tests: hand-built front, duplicate points, layered ranks). The front is sample-limited, see the Pareto section
+- [x] Yoshikawa manipulability w = sqrt(det(J J^T)), J by central differences of the tool tip (`workspace/manipulability.py`; tests: 2-link planar identity w = l1·l2·|sin q2| to 1e-8, pan scaling, w ~ 0 at full extension). Tested on the planar chain only; no manipulability numbers are reported
 
 arena
 - [x] Wilson score interval (`arena/metrics.py`; known-value test, 50/100 gives (0.4038, 0.5962); rejects k outside [0, n] and n <= 0 with ValueError)
@@ -72,13 +81,13 @@ arena
 - [x] Spearman rank correlation (`spearman`; tests)
 - [x] MMRV, SIMPLER-style mean maximum rank violation (`mmrv`; identical-ranking, swapped-pair, sim-tie and real-tie tests)
 - [x] Exact McNemar test (`mcnemar_exact`; known-value test and equality with `scipy.stats.binomtest(2, 9).pvalue`)
-- [ ] Pearson correlation
+- [x] Pearson correlation (`arena/metrics.py:pearson`; tests: perfect +1 and -1, known value 0.8)
 - [partial] One-DoF MuJoCo reach arena with 5 open-loop reference policies (`arena/one_dof.py`; synthetic). No task suite, no domain-shift twins, no Policy protocol
 - [x] Wilson CIs on success rates in the synthetic arena (`scripts/sim_arena.py`)
-- [ ] Bootstrap CIs for policy success rates
-- [ ] Blind randomized A/B protocol
-- [ ] Failure taxonomy
-- [ ] Regression diff report
+- [x] Percentile bootstrap CI for success rates (`arena/metrics.py:bootstrap_success_ci`; tests: contains the rate, seed determinism, all-success gives zero width). The zero width at 40/40 is why Wilson is still reported
+- [x] Blind randomized A/B protocol (`arena/blind.py`: seeded shuffle to labels P0..P4, collection sees only labels, unblinding afterwards; tests: labels contain no policy name, unblinded counts equal `run_arena`, seeded mapping is reproducible). Wired into `scripts/sim_arena.py`
+- [ ] Failure taxonomy (not built)
+- [ ] Regression diff report (not built)
 
 ## Optimizer study (synthetic and svla)
 
@@ -101,28 +110,29 @@ seed  9  ref SSE=0.01192  local same-basin cost=True param=True  random starts c
 seed 10  ref SSE=0.01226  local same-basin cost=True param=True  random starts cost-ok 8/8  max rel err of ref vs truth=0.054%
 seed 11  ref SSE=0.0118  local same-basin cost=True param=True  random starts cost-ok 8/8  max rel err of ref vs truth=0.368%
 SUMMARY A: fixed single start (nominal) same-basin: cost 12/12, params 12/12; random single starts: cost 96/96, params 96/96
+
 == B. REAL svla_so101_pickplace, fit episodes 0-34, units unconfirmed (stored units -> rad by pi/180) ==
-shoulder_pan   ref (DE+polish) Kp=102.233 Kd=13.068 fric=0.3351 SSE=0.411 | fixed start same-basin cost=True param=True | random cost-ok 7/8 param-ok 7/8 (7 s)
-shoulder_lift  ref (DE+polish) Kp=93.757 Kd=11.677 fric=0.8465 SSE=3.429 | fixed start same-basin cost=True param=True | random cost-ok 8/8 param-ok 8/8 (6 s)
-elbow_flex     ref (DE+polish) Kp=116.684 Kd=13.383 fric=4.4149 SSE=8.862 | fixed start same-basin cost=False param=True | random cost-ok 3/8 param-ok 4/8 (12 s)
-wrist_flex     ref (DE+polish) Kp=116.730 Kd=13.993 fric=1.0538 SSE=0.3638 | fixed start same-basin cost=True param=True | random cost-ok 7/8 param-ok 7/8 (5 s)
-wrist_roll     ref (DE+polish) Kp=107.340 Kd=13.516 fric=0.2255 SSE=0.1092 | fixed start same-basin cost=True param=True | random cost-ok 8/8 param-ok 8/8 (7 s)
-SUMMARY B: fixed single start (nominal) same-basin: cost 4/5, params 5/5; random single starts: cost 33/40, params 34/40
+shoulder_pan   ref (DE+polish) Kp=102.233 Kd=13.068 fric=0.3351 SSE=0.411 | fixed start same-basin cost=True param=True | random cost-ok 7/8 param-ok 7/8 (8 s)
    shoulder_pan Kp           est=  102.2326  boot95%=[  101.1498,   103.2765] halfwidth=    1.0634  CR 1.96*std=    0.6125  ratio=  1.74  bootstrap sd=0.5100
    shoulder_pan Kd           est=   13.0678  boot95%=[   12.9602,    13.1651] halfwidth=    0.1025  CR 1.96*std=    0.0824  ratio=  1.24  bootstrap sd=0.0542
    shoulder_pan frictionloss est=    0.3351  boot95%=[    0.2985,     0.3797] halfwidth=    0.0406  CR 1.96*std=    0.0349  ratio=  1.16  bootstrap sd=0.0221
+shoulder_lift  ref (DE+polish) Kp=93.757 Kd=11.677 fric=0.8465 SSE=3.429 | fixed start same-basin cost=True param=True | random cost-ok 8/8 param-ok 8/8 (7 s)
    shoulder_lift Kp           est=   93.7567  boot95%=[   92.0978,    95.7926] halfwidth=    1.8474  CR 1.96*std=    0.8032  ratio=  2.30  bootstrap sd=0.9678
    shoulder_lift Kd           est=   11.6774  boot95%=[   11.5533,    11.8294] halfwidth=    0.1381  CR 1.96*std=    0.1085  ratio=  1.27  bootstrap sd=0.0807
    shoulder_lift frictionloss est=    0.8465  boot95%=[    0.6414,     1.1277] halfwidth=    0.2431  CR 1.96*std=    0.0660  ratio=  3.68  bootstrap sd=0.1326
+elbow_flex     ref (DE+polish) Kp=116.684 Kd=13.383 fric=4.4149 SSE=8.862 | fixed start same-basin cost=False param=True | random cost-ok 3/8 param-ok 4/8 (13 s)
    elbow_flex   Kp           est=  116.6842  boot95%=[  113.1988,   123.0950] halfwidth=    4.9481  CR 1.96*std=    0.0303  ratio=163.08  bootstrap sd=2.5678
-   elbow_flex   Kd           est=   13.3829  boot95%=[   12.7502,   14.1352] halfwidth=    0.6925  CR 1.96*std=    0.0043  ratio=162.68  bootstrap sd=0.3673
+   elbow_flex   Kd           est=   13.3829  boot95%=[   12.7502,    14.1352] halfwidth=    0.6925  CR 1.96*std=    0.0043  ratio=162.68  bootstrap sd=0.3673
    elbow_flex   frictionloss est=    4.4149  boot95%=[    4.2847,     4.8147] halfwidth=    0.2650  CR 1.96*std=    0.0002  ratio=1643.80  bootstrap sd=0.1418
+wrist_flex     ref (DE+polish) Kp=116.730 Kd=13.993 fric=1.0538 SSE=0.3638 | fixed start same-basin cost=True param=True | random cost-ok 7/8 param-ok 7/8 (24 s)
    wrist_flex   Kp           est=  116.7297  boot95%=[  115.7997,   117.8243] halfwidth=    1.0123  CR 1.96*std=    0.7590  ratio=  1.33  bootstrap sd=0.5617
-   wrist_flex   Kd           est=   13.9927  boot95%=[   13.8268,   14.1090] halfwidth=    0.1411  CR 1.96*std=    0.1027  ratio=  1.37  bootstrap sd=0.0705
-   wrist_flex   frictionloss est=    1.0538  boot95%=[    0.9593,    1.1761] halfwidth=    0.1084  CR 1.96*std=    0.0455  ratio=  2.38  bootstrap sd=0.0646
-   wrist_roll   Kp           est=  107.3400  boot95%=[  106.4710,  108.6660] halfwidth=    1.0975  CR 1.96*std=    0.8144  ratio=  1.35  bootstrap sd=0.5767
-   wrist_roll   Kd           est=   13.5161  boot95%=[   13.4150,   13.5919] halfwidth=    0.0885  CR 1.96*std=    0.1120  ratio=  0.79  bootstrap sd=0.0459
-   wrist_roll   frictionloss est=    0.2255  boot95%=[    0.1932,    0.2699] halfwidth=    0.0384  CR 1.96*std=    0.0246  ratio=  1.56  bootstrap sd=0.0195
+   wrist_flex   Kd           est=   13.9927  boot95%=[   13.8268,    14.1090] halfwidth=    0.1411  CR 1.96*std=    0.1027  ratio=  1.37  bootstrap sd=0.0705
+   wrist_flex   frictionloss est=    1.0538  boot95%=[    0.9593,     1.1761] halfwidth=    0.1084  CR 1.96*std=    0.0455  ratio=  2.38  bootstrap sd=0.0646
+wrist_roll     ref (DE+polish) Kp=107.340 Kd=13.516 fric=0.2255 SSE=0.1092 | fixed start same-basin cost=True param=True | random cost-ok 8/8 param-ok 8/8 (8 s)
+   wrist_roll   Kp           est=  107.3400  boot95%=[  106.4710,   108.6660] halfwidth=    1.0975  CR 1.96*std=    0.8144  ratio=  1.35  bootstrap sd=0.5767
+   wrist_roll   Kd           est=   13.5161  boot95%=[   13.4150,    13.5919] halfwidth=    0.0885  CR 1.96*std=    0.1120  ratio=  0.79  bootstrap sd=0.0459
+   wrist_roll   frictionloss est=    0.2255  boot95%=[    0.1932,     0.2699] halfwidth=    0.0384  CR 1.96*std=    0.0246  ratio=  1.56  bootstrap sd=0.0195
+SUMMARY B: fixed single start (nominal) same-basin: cost 4/5, params 5/5; random single starts: cost 33/40, params 34/40
 ```
 
 Reading the numbers:
@@ -267,8 +277,8 @@ Output, copied from that run:
 ```
 == SYNTHETIC parity: open-loop RMSE (rad) vs pseudo-real analytic plant ==
 nominal MuJoCo     {'step': 0.06674, 'chirp': 0.073}
-calibrated MuJoCo  {'step': 0.00056, 'chirp': 0.00117}
-calibrated params {'Kp': 37.0329, 'Kd': 4.0263, 'frictionloss': 0.5585}
+calibrated MuJoCo  {'step': 0.00055, 'chirp': 0.00115}
+calibrated params {'Kp': 37.0378, 'Kd': 4.0261, 'frictionloss': 0.5575}
 
 == SYNTHETIC arena: success over 40 targets in [0.2, 1.8] rad, Wilson 95% CI ==
 pseudo_real
@@ -291,11 +301,64 @@ calibrated_sim
   jitter         37/40  rate 0.925  CI [0.801, 0.974]
 nominal_sim vs pseudo_real: spearman 0.975  mmrv 0.010
 calibrated_sim vs pseudo_real: spearman 0.975  mmrv 0.010
+nominal_sim vs pseudo_real: pearson 0.9807
+calibrated_sim vs pseudo_real: pearson 0.9996
+
+== BLIND A/B (labels P0..P4 from seed 0; unblinded after collection): Wilson 95%, bootstrap 95% on rate, Elo (bootstrap over matches), McNemar per pair ==
+pseudo_real
+  slow_ramp       0/40  Wilson [-0.000, 0.088]  boot [0.000, 0.000]  Elo  1177.2 [ 1118.0,  1215.2]
+  jitter         37/40  Wilson [0.801, 0.974]  boot [0.825, 1.000]  Elo  1627.1 [ 1605.7,  1650.2]
+  noisy_minjerk  26/40  Wilson [0.495, 0.779]  boot [0.500, 0.800]  Elo  1512.8 [ 1489.7,  1536.4]
+  minjerk        27/40  Wilson [0.520, 0.799]  boot [0.525, 0.800]  Elo  1523.2 [ 1493.6,  1548.2]
+  step           40/40  Wilson [0.912, 1.000]  boot [1.000, 1.000]  Elo  1659.7 [ 1639.7,  1684.6]
+  slow_ramp vs jitter: a-only  0, b-only 37, McNemar p 0.0000
+  slow_ramp vs noisy_minjerk: a-only  0, b-only 26, McNemar p 0.0000
+  slow_ramp vs minjerk: a-only  0, b-only 27, McNemar p 0.0000
+  slow_ramp vs step: a-only  0, b-only 40, McNemar p 0.0000
+  jitter vs noisy_minjerk: a-only 11, b-only  0, McNemar p 0.0010
+  jitter vs minjerk: a-only 10, b-only  0, McNemar p 0.0020
+  jitter vs step: a-only  0, b-only  3, McNemar p 0.2500
+  noisy_minjerk vs minjerk: a-only  1, b-only  2, McNemar p 1.0000
+  noisy_minjerk vs step: a-only  0, b-only 14, McNemar p 0.0001
+  minjerk vs step: a-only  0, b-only 13, McNemar p 0.0002
+nominal_sim
+  slow_ramp       0/40  Wilson [-0.000, 0.088]  boot [0.000, 0.000]  Elo  1244.7 [ 1204.2,  1281.5]
+  jitter         31/40  Wilson [0.625, 0.877]  boot [0.650, 0.900]  Elo  1589.9 [ 1563.0,  1613.4]
+  noisy_minjerk  21/40  Wilson [0.375, 0.671]  boot [0.375, 0.675]  Elo  1488.3 [ 1465.4,  1509.7]
+  minjerk        21/40  Wilson [0.375, 0.671]  boot [0.375, 0.675]  Elo  1488.3 [ 1463.4,  1509.8]
+  step           40/40  Wilson [0.912, 1.000]  boot [1.000, 1.000]  Elo  1688.9 [ 1665.6,  1720.1]
+  slow_ramp vs jitter: a-only  0, b-only 31, McNemar p 0.0000
+  slow_ramp vs noisy_minjerk: a-only  0, b-only 21, McNemar p 0.0000
+  slow_ramp vs minjerk: a-only  0, b-only 21, McNemar p 0.0000
+  slow_ramp vs step: a-only  0, b-only 40, McNemar p 0.0000
+  jitter vs noisy_minjerk: a-only 10, b-only  0, McNemar p 0.0020
+  jitter vs minjerk: a-only 10, b-only  0, McNemar p 0.0020
+  jitter vs step: a-only  0, b-only  9, McNemar p 0.0039
+  noisy_minjerk vs minjerk: a-only  2, b-only  2, McNemar p 1.0000
+  noisy_minjerk vs step: a-only  0, b-only 19, McNemar p 0.0000
+  minjerk vs step: a-only  0, b-only 19, McNemar p 0.0000
+calibrated_sim
+  slow_ramp       0/40  Wilson [-0.000, 0.088]  boot [0.000, 0.000]  Elo  1181.7 [ 1125.3,  1218.2]
+  jitter         37/40  Wilson [0.801, 0.974]  boot [0.825, 1.000]  Elo  1628.6 [ 1608.6,  1650.6]
+  noisy_minjerk  26/40  Wilson [0.495, 0.779]  boot [0.500, 0.800]  Elo  1514.2 [ 1493.4,  1535.4]
+  minjerk        26/40  Wilson [0.495, 0.779]  boot [0.500, 0.800]  Elo  1514.2 [ 1487.7,  1539.6]
+  step           40/40  Wilson [0.912, 1.000]  boot [1.000, 1.000]  Elo  1661.3 [ 1641.5,  1688.3]
+  slow_ramp vs jitter: a-only  0, b-only 37, McNemar p 0.0000
+  slow_ramp vs noisy_minjerk: a-only  0, b-only 26, McNemar p 0.0000
+  slow_ramp vs minjerk: a-only  0, b-only 26, McNemar p 0.0000
+  slow_ramp vs step: a-only  0, b-only 40, McNemar p 0.0000
+  jitter vs noisy_minjerk: a-only 11, b-only  0, McNemar p 0.0010
+  jitter vs minjerk: a-only 11, b-only  0, McNemar p 0.0010
+  jitter vs step: a-only  0, b-only  3, McNemar p 0.2500
+  noisy_minjerk vs minjerk: a-only  1, b-only  1, McNemar p 1.0000
+  noisy_minjerk vs step: a-only  0, b-only 14, McNemar p 0.0001
+  minjerk vs step: a-only  0, b-only 14, McNemar p 0.0001
 ```
 
 Reading the numbers (synthetic):
-- **Parity.** Calibration cuts open-loop error against the pseudo-real plant by about 60x to 120x (step 0.0667 to 0.00056 rad; chirp 0.073 to 0.00117 rad). This check is partly circular: the calibrated MuJoCo model and the analytic fit share the same lumped structure. It tests the MuJoCo mapping and the calibration, not an independent physics model. The residual gap is from MuJoCo's implicit joint damping (see `test_mj_joint_damping_parity_gap_is_bounded`).
-- **Arena.** The calibrated sim matches the pseudo-real plant to within one rollout on every policy (minjerk 26/40 vs 27/40; the rest equal), and both rank the policies the same way except for one tie (minjerk and noisy_minjerk are both 26/40 in the calibrated sim, 27 and 26 on the plant), which is why Spearman is 0.975 rather than 1. The nominal sim under-predicts success on minjerk, noisy_minjerk and jitter (21 vs 27, 21 vs 26, 31 vs 37 of 40). The policy set is weak: `step` and `slow_ramp` saturate at 40/40 and 0/40, and with five policies and two ties, Spearman 0.975 and MMRV 0.010 carry little information. Treat these as a demonstration of the metric pipeline, not as a validated ranking.
+- **Parity.** Calibration cuts open-loop error against the pseudo-real plant by about 60x to 120x (step 0.06674 to 0.00055 rad; chirp 0.073 to 0.00115 rad). This check is partly circular: the calibrated MuJoCo model and the analytic fit share the same lumped structure, so it tests the MuJoCo mapping and the calibration, not an independent physics model. The residual gap is from MuJoCo's implicit joint damping (see `test_mj_joint_damping_parity_gap_is_bounded`).
+- **Arena.** The calibrated sim matches the pseudo-real plant to within one rollout on every policy (minjerk 26/40 vs 27/40; the rest equal). Spearman is 0.975 for both the nominal and calibrated sims; the tie (minjerk and noisy_minjerk both 26/40 in the calibrated sim, 27 and 26 on the plant) is why it is not 1. Pearson on success rates is 0.9807 (nominal) and 0.9996 (calibrated). The nominal sim under-predicts success on minjerk, noisy_minjerk and jitter (21 vs 27, 21 vs 26, 31 vs 37 of 40). The policy set is weak: `step` and `slow_ramp` saturate at 40/40 and 0/40, and with five policies, Spearman 0.975 and MMRV 0.010 carry little information. Treat these as a demonstration of the metric pipeline, not as a validated ranking.
+- **Blind A/B.** Policy names are replaced by seeded labels P0..P4 (`BLIND_SEED = 0`) before collection; collection sees only labels, and unblinding happens after. The unblinded counts equal the plain `run_arena` counts (tested). Rate CIs are Wilson 95% and percentile bootstrap 95%. The bootstrap interval is zero-width at 40/40 and 0/40, so read Wilson for those. Elo (bootstrap 95%) resamples matches, and each target contributes all 10 pairs, so the matches are not independent and the Elo intervals are optimistic. McNemar (exact, two-sided) is per pair on discordant targets. For `slow_ramp` against any other policy p is 0.0000 because every discordant target favours the other policy; that reflects the saturated policy, not ranking quality.
 - **Success definition.** Final position within 0.05 rad of the target and final speed below 0.1 rad/s after a 2 s horizon. These are my choices, not a standard.
 
 ## Verified results (smoke, sysid core)
@@ -306,20 +369,20 @@ Synthetic pseudo-real plant, not real hardware. Command: `.venv/bin/python scrip
 == sysid: synthetic pseudo-real plant ==
 Synthetic pseudo-real plant (not real hardware); device=cpu; seed=0
 free lumped params: Kp, Kd, frictionloss (inertia=1 canonical form)
-  Kp           lumped true=37.0370 identified=37.0329
-  Kd           lumped true=4.0278 identified=4.0263
-  frictionloss lumped true=0.5556 identified=0.5585
-held-out step   RMSE before=0.06665 after=0.00199 reduction=97.0%
+  Kp           lumped true=37.0370 identified=37.0378
+  Kd           lumped true=4.0278 identified=4.0261
+  frictionloss lumped true=0.5556 identified=0.5575
+held-out step   RMSE before=0.06665 after=0.00200 reduction=97.0%
 held-out chirp  RMSE before=0.07290 after=0.00202 reduction=97.2%
 mismatch (delay_steps=2, friction_eps=0.02):
-  Kp           lumped true=37.0370 identified=36.3843
-  Kd           lumped true=4.0278 identified=3.9948
-  frictionloss lumped true=0.5556 identified=0.5057
-held-out step   RMSE before=0.06059 after=0.00574 reduction=90.5%
-held-out chirp  RMSE before=0.06922 after=0.00520 reduction=92.5%
-multisine FIM eig=[0.0333 0.489  2.4777] cond=74.41 max|corr|=0.9458
-          min-eig direction (Kp, Kd, frictionloss, physical units)=[-0.237 -0.439  0.867]
-          CR std: Kp=0.004053, Kd=0.002247, frictionloss=0.00447
+  Kp           lumped true=37.0370 identified=36.3695
+  Kd           lumped true=4.0278 identified=3.9505
+  frictionloss lumped true=0.5556 identified=0.5856
+held-out step   RMSE before=0.06059 after=0.00584 reduction=90.4%
+held-out chirp  RMSE before=0.06922 after=0.00497 reduction=92.8%
+multisine FIM eig=[0.0579 0.4665 2.4756] cond=42.77 max|corr|=0.9045
+          min-eig direction (Kp, Kd, frictionloss, physical units)=[-0.035 -0.48   0.877]
+          CR std: Kp=0.004208, Kd=0.001937, frictionloss=0.003542
 ramp      FIM eig=[1.2501e-04 2.7203e-03 2.9972e+00] cond=2.397e+04 max|corr|=0.9543
           min-eig direction (Kp, Kd, frictionloss, physical units)=[ 0.983 -0.178  0.04 ]
           CR std: Kp=2.772, Kd=0.5398, frictionloss=0.1095
@@ -333,17 +396,18 @@ elo pi0 = 1672.9 [1549.6, 2110.6]
 elo pi1 = 1464.8 [1180.7, 1597.7]
 elo pi2 = 1362.4 [1160.6, 1483.7]
 
-assertions passed: min held-out RMSE reduction = 97.0% (>= 50%; under mismatch 90.5%); multisine min FIM eigenvalue 0.0333 > ramp 0.000125
+assertions passed: min held-out RMSE reduction = 97.0% (>= 50%; under mismatch 90.4%); multisine min FIM eigenvalue 0.05788 > ramp 0.000125
 ```
 
 Reading the numbers (sysid core):
-- **Lumped parameters.** Dividing the equation of motion by I = inertia + armature leaves Kp/I, (Kd+damping)/I and frictionloss/I as the only identifiable combinations (`plant.lumped`). Recovery in the smoke run: Kp 37.0329 vs 37.0370, Kd 4.0263 vs 4.0278, frictionloss 0.5585 vs 0.5556.
+- **Lumped parameters.** Dividing the equation of motion by I = inertia + armature leaves Kp/I, (Kd+damping)/I and frictionloss/I as the only identifiable combinations (`plant.lumped`). Recovery in the smoke run: Kp 37.0378 vs 37.0370, Kd 4.0261 vs 4.0278, frictionloss 0.5575 vs 0.5556.
+- **Excitation design.** The fit multisine's phases are chosen by search over 16 seeds, maximizing the minimum normalized FIM eigenvalue at the nominal prior on the training excitation (seed 1 wins: min eig 0.0756, seed 0 gives 0.0429, median 0.0448). The min eig at the true parameters rose from 0.0333 to 0.0579 in the smoke run. The held-out reductions barely moved, so this improves conditioning, not held-out accuracy. The earlier 90.5% mismatch figure is superseded by 90.4%.
 - **Degeneracy is real.** Scaling inertia by s and Kp, damping+Kd and frictionloss by s gives the same trajectory (`test_scaled_parameter_set_gives_identical_trajectory`). The FIM flags armature (`test_armature_flagged_as_degenerate`). Separating armature needs measured torque or current.
-- **Noise-floor ceiling.** On the no-mismatch scenario, after-RMSE 0.00199 (step) and 0.00202 (chirp) matches the measurement noise sigma of 0.002 rad.
-- **Model mismatch.** Under `delay_steps=2`, `friction_eps=0.02`, the reduction is still 90.5% and 92.5%, with after-RMSE about 2.9x and 2.6x the noise floor. The lumped estimates are biased (Kp about 1.8% low, frictionloss about 9% low).
+- **Noise-floor ceiling.** On the no-mismatch scenario, after-RMSE 0.00200 (step) and 0.00202 (chirp) matches the measurement noise sigma of 0.002 rad.
+- **Model mismatch.** Under `delay_steps=2`, `friction_eps=0.02`, the reduction is 90.4% (step) and 92.8% (chirp), with after-RMSE about 2.9x and 2.5x the noise floor. The lumped estimates are biased: Kp about 1.8% low, frictionloss about 5.4% high. The resume text used 90.5%, which is the pre-change value.
 - **Arena metrics.** `mmrv` counts a sim tie (ds == 0) against a real difference as a violation (ds*dr <= 0). This is the convention requested for this repo; it was not checked against SIMPLER's source, which is not available offline. `mcnemar_exact(b, c)` is the two-sided exact binomial test; `mcnemar_exact(7, 2) = 0.1797` equals `scipy.stats.binomtest(2, 9).pvalue`.
 
-Pytest: `.venv/bin/python -m pytest -q` gives `56 passed in 15.95s` (last run; wall time varies between runs) (49 earlier tests plus 7 for the joint driver and exporters) (the real-data shape test runs because `data/` is present; the MuJoCo tests run because the `sim` extra is installed).
+Pytest (final run, this commit): `.venv/bin/python -m pytest -q` gives `94 passed in 19.86s` (wall time varies between runs). The MuJoCo tests run because the `sim` extra is installed; the real-data shape test runs because `data/` is present.
 
 ## Workspace study (placeholder geometry, synthetic)
 
@@ -351,10 +415,79 @@ Command: `.venv/bin/python scripts/workspace_demo.py` (seed 0; two runs gave ide
 
 - Reach: 3D tool-tip volume 88.08 L, unclipped (400,000 samples, 0.01 m voxels; includes tips below the table plane, down to about -0.2 m); planar sagittal reach area 0.2319 m^2.
 - Bimanual mount: grid of 21 separations (0.10 to 0.50 m) by 19 yaws psi (0 to 90 deg; 0 = arms face each other, 90 = both face the task), 405 task points. Seed 0, 400k samples: best d = 0.10 m, psi = 25 deg, overlap 48.6% of the task box (left-only 55.8%, right-only 55.3%). Overlap falls with d overall, but not monotonically (30 of 380 separation steps increase, by at most 5.4 points). The optimum sits on the lower edge of the grid in all four runs below; no self-collision check bounds d.
-  - Sample sensitivity: the best yaw moves with the reach seed (seed 1: psi 75 deg, 47.2%; seed 2: psi 30 deg, 46.4%) and overlap rises with sample count (seed 0 at 1.6M samples: psi 5 deg, 58.8%). The yaw optimum is not resolved at 400k samples and the overlap level is an undersampled estimate; the 48.6% is not a converged value.
+  - Sample sensitivity: the best yaw moves with the reach seed (seed 1: psi 75 deg, 47.2%; seed 2: psi 30 deg, 46.4%) and overlap rises with sample count (the Pareto study below gives 58.8% at 1.6M samples for d = 0.10 m, psi = 25 deg; an earlier note here said psi 5 deg, which this session did not reproduce). The yaw optimum is not resolved at 400k samples and the overlap level is an undersampled estimate; the 48.6% is not a converged value.
 - Camera (30 arm postures, 2 arms, 18 spheres each, radius 0.02 m): overhead 99.0% visible and unoccluded (100.0% with no occluders), side-left 99.1% (100.0%), front-low 58.0% (100.0%). Best of a 16-camera ring: 99.8%. Occlusion, not field of view, causes the front-low loss; the other two lose about 1%.
 - Hand-eye, Park-Martin, 20 synthetic motions, mean over 30 seeds, noise is the std of rotation (deg) and translation (mm) on every relative motion A_i and B_i (not absolute robot or camera poses): level 0.1 gives 0.069 deg and 0.147 mm; 0.3 gives 0.208 deg and 0.441 mm; 1.0 gives 0.692 deg and 1.480 mm; 3.0 gives 2.072 deg and 4.559 mm. Zero noise recovers X to below 1e-6 deg in the test.
 - Figures: `assets/workspace_overlap.png`, `assets/workspace_camera_occlusion.png`, `assets/workspace_hand_eye_error.png`.
+
+## Mounting Pareto front (workspace, placeholder geometry)
+
+Command: `.venv/bin/python scripts/workspace_demo.py` (the Pareto block is appended after the earlier workspace output; the earlier lines are unchanged). Objectives, both maximized: task overlap (fraction of the 405 task points reached by both arms) and rig reach volume (union of both arms' reach over a 0.02 m world grid, times the volume of the sampling box). The 399 mounts are the same grid as above. Front membership is compared between 400k and 1.6M reach samples.
+
+Output, copied from that run:
+
+```
+== mount Pareto front: maximize task overlap and rig reach volume (union of both arms, world box) ==
+N=400000: front 23 of 399 mounts (world grid 46656 points, voxel 0.02 m)
+  d=0.32 m psi= 60.0 deg overlap= 19.3% reach volume= 130.7 L
+  d=0.28 m psi= 90.0 deg overlap= 23.2% reach volume= 130.6 L
+  d=0.28 m psi= 60.0 deg overlap= 25.2% reach volume= 130.6 L
+  d=0.28 m psi= 55.0 deg overlap= 26.4% reach volume= 129.8 L
+  d=0.26 m psi=  0.0 deg overlap= 28.1% reach volume= 129.5 L
+  d=0.24 m psi= 60.0 deg overlap= 28.6% reach volume= 128.7 L
+  d=0.26 m psi= 30.0 deg overlap= 30.6% reach volume= 128.6 L
+  d=0.24 m psi= 70.0 deg overlap= 31.6% reach volume= 128.2 L
+  d=0.24 m psi= 45.0 deg overlap= 32.8% reach volume= 128.1 L
+  d=0.22 m psi= 85.0 deg overlap= 33.6% reach volume= 126.3 L
+  d=0.22 m psi= 80.0 deg overlap= 34.1% reach volume= 126.1 L
+  d=0.22 m psi= 60.0 deg overlap= 34.3% reach volume= 126.1 L
+  d=0.22 m psi= 75.0 deg overlap= 34.6% reach volume= 126.0 L
+  d=0.22 m psi= 30.0 deg overlap= 34.8% reach volume= 125.7 L
+  d=0.20 m psi= 60.0 deg overlap= 35.6% reach volume= 124.8 L
+  d=0.20 m psi= 30.0 deg overlap= 37.0% reach volume= 124.6 L
+  d=0.18 m psi= 75.0 deg overlap= 39.8% reach volume= 121.8 L
+  d=0.16 m psi= 90.0 deg overlap= 40.2% reach volume= 119.5 L
+  d=0.16 m psi= 30.0 deg overlap= 44.7% reach volume= 119.4 L
+  d=0.12 m psi= 30.0 deg overlap= 45.2% reach volume= 112.9 L
+  d=0.12 m psi= 75.0 deg overlap= 46.4% reach volume= 112.1 L
+  d=0.10 m psi= 70.0 deg overlap= 46.7% reach volume= 108.2 L
+  d=0.10 m psi= 25.0 deg overlap= 48.6% reach volume= 108.2 L
+N=1600000: front 28 of 399 mounts (world grid 46656 points, voxel 0.02 m)
+  d=0.36 m psi= 75.0 deg overlap= 15.3% reach volume= 143.5 L
+  d=0.36 m psi= 15.0 deg overlap= 15.8% reach volume= 143.4 L
+  d=0.32 m psi= 75.0 deg overlap= 23.0% reach volume= 143.4 L
+  d=0.32 m psi= 45.0 deg overlap= 24.9% reach volume= 143.4 L
+  d=0.32 m psi= 60.0 deg overlap= 25.4% reach volume= 143.3 L
+  d=0.30 m psi= 90.0 deg overlap= 26.7% reach volume= 143.2 L
+  d=0.30 m psi=  0.0 deg overlap= 27.2% reach volume= 142.7 L
+  d=0.30 m psi= 25.0 deg overlap= 28.4% reach volume= 142.7 L
+  d=0.28 m psi= 75.0 deg overlap= 32.3% reach volume= 142.4 L
+  d=0.28 m psi= 60.0 deg overlap= 33.8% reach volume= 142.4 L
+  d=0.26 m psi= 90.0 deg overlap= 35.6% reach volume= 141.3 L
+  d=0.26 m psi= 85.0 deg overlap= 35.8% reach volume= 140.7 L
+  d=0.26 m psi= 45.0 deg overlap= 37.0% reach volume= 140.7 L
+  d=0.24 m psi= 45.0 deg overlap= 42.5% reach volume= 139.4 L
+  d=0.22 m psi= 80.0 deg overlap= 44.7% reach volume= 136.9 L
+  d=0.20 m psi= 75.0 deg overlap= 47.2% reach volume= 134.5 L
+  d=0.18 m psi= 45.0 deg overlap= 50.4% reach volume= 131.2 L
+  d=0.18 m psi= 60.0 deg overlap= 51.1% reach volume= 130.7 L
+  d=0.16 m psi= 75.0 deg overlap= 52.3% reach volume= 128.2 L
+  d=0.16 m psi= 30.0 deg overlap= 52.6% reach volume= 128.0 L
+  d=0.16 m psi= 55.0 deg overlap= 53.1% reach volume= 127.7 L
+  d=0.14 m psi= 90.0 deg overlap= 53.6% reach volume= 124.5 L
+  d=0.14 m psi= 45.0 deg overlap= 55.1% reach volume= 124.2 L
+  d=0.14 m psi= 65.0 deg overlap= 56.3% reach volume= 123.9 L
+  d=0.12 m psi= 45.0 deg overlap= 57.0% reach volume= 120.4 L
+  d=0.12 m psi= 55.0 deg overlap= 57.3% reach volume= 120.0 L
+  d=0.10 m psi= 45.0 deg overlap= 58.3% reach volume= 115.6 L
+  d=0.10 m psi= 25.0 deg overlap= 58.8% reach volume= 115.3 L
+front identical at 400000 and 1600000 samples: False (sample-limited, do not report as converged)
+```
+
+Reading the numbers:
+- The front is **sample-limited**. Membership changes between 400k and 1.6M samples (the script prints `front identical ...: False`), so the front is not a converged result. Do not quote its members as the optimum.
+- At 1.6M samples the top overlap on the front is 58.8% (d = 0.10 m, psi = 25 deg). At 400k it is 48.6% at the same mount. Neither is converged.
+- The reach-volume axis spans about 108 to 144 L on the front; the volume is also sample-dependent.
 
 ## Pending physical hardware
 
@@ -366,19 +499,24 @@ Not run. No SO-101 or Franka hardware was used. The real-data numbers above come
 - Elbow_flex bootstrap intervals far wider than Cramér-Rao: the cause (residual structure, misspecification, or a bug in the CR or bootstrap path) is not established.
 - The `sim` arena uses a single synthetic plant with open-loop policies; it does not test closed-loop policies or any real rollout.
 - MuJoCo parity is partly circular (same lumped structure as the analytic fit).
+- The blind A/B Elo intervals resample matches that share targets, so they are optimistic. Success-rate bootstrap intervals are zero-width at 40/40 and 0/40.
+- The mounting Pareto front is sample-limited (see its section). The overlap and reach values are undersampled estimates.
+- The excitation phase search improves the min FIM eigenvalue but did not change held-out error in a measurable way.
 - Units of both datasets are unconfirmed; the arm comparison uses only dimensionless quantities.
 - ponytail-review and ponytail-audit were not run.
 - Exports have not been read by Isaac Sim or any other importer; only MuJoCo loads the MJCF files.
 - The gripper is fitted in the six-joint driver but is contact-affected; its values are not a gripper model.
+- Not built: bootstrap CIs on held-out error, failure taxonomy, regression diff report.
 
 ## Layout
 
-- `src/reality_bridge/sysid/`: plant (with `lumped`), excitation, fit (local, DE, multistart), uncertainty (bootstrap, same_basin), lag, identifiability, report, adapters (LeRobot parquet loader), mj_joint (MuJoCo 1-DoF, optional)
-- `src/reality_bridge/arena/`: metrics (Wilson, Elo, Spearman, MMRV, McNemar), one_dof (synthetic reach policies, success check, run_arena)
+- `src/reality_bridge/sysid/`: plant (with `lumped`), excitation, fit (local, DE, multistart), uncertainty (bootstrap, same_basin), lag, identifiability, report (including the phase search), adapters (LeRobot parquet loader), joints, export, mj_joint (MuJoCo 1-DoF, optional)
+- `src/reality_bridge/arena/`: metrics (Wilson, bootstrap success CI, Pearson, Elo, Spearman, MMRV, McNemar), one_dof (synthetic reach policies, success check, run_arena, policy_outcomes), blind (seeded labels, blind collection, unblinding analysis)
+- `src/reality_bridge/workspace/`: reach (placeholder arm FK, sampling, occupancy), mounting (bimanual overlap, rig_objectives, grid search), camera, handeye (Park-Martin), manipulability (finite-difference Jacobian, Yoshikawa), pareto (non-dominated ranks)
 - `scripts/smoke.py`: end-to-end sysid and metrics run; writes `assets/sysid_heldout_overlay.png` and `assets/sysid_before_after.png`
 - `scripts/real_sysid.py --dataset svla|koch`: lumped per-joint fit on LeRobot logs, held-out RMSE, FIM
 - `scripts/basin_ci.py`: DE vs local basin study on synthetic and svla, bootstrap vs Cramér-Rao
-- `scripts/sim_arena.py`: synthetic MuJoCo parity and policy arena (needs `sim` extra)
+- `scripts/sim_arena.py`: synthetic MuJoCo parity, policy arena with Pearson, and the blind A/B section (needs `sim` extra)
 - `scripts/fit_all_joints.py`: six-joint lumped fit, summary table, exports to `build/exports/`, `assets/sim_vs_real_heldout.png`
-- `sysid/joints.py`: per-joint fit and held-out residuals used by the driver; `sysid/export.py`: MJCF model, JSON and YAML writers
-- `tests/`: sysid, optimizers, lag, mujoco joint, metrics, adapters, joint driver and exporter tests
+- `scripts/workspace_demo.py`: reach, bimanual mounting, camera placement, hand-eye error, mounting Pareto front; writes `assets/workspace_*.png`
+- `tests/`: sysid, optimizers, lag, mujoco joint, metrics, blind A/B, workspace (mounting, Pareto, manipulability), adapters, joint driver and exporter tests
