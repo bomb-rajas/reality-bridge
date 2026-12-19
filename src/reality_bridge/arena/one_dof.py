@@ -53,10 +53,16 @@ def rollout_success(sim, params, ref, target, dt):
     return bool(err < TOL and speed < VEL_TOL), err
 
 
+def policy_outcomes(sim, params, name, targets, dt):
+    """Per-target success booleans for one policy; seed = target index (the seed is not the trial order)."""
+    pol = POLICIES[name]
+    return np.array([rollout_success(sim, params, pol(t, HORIZON, dt, seed=i), t, dt)[0] for i, t in enumerate(targets)], dtype=bool)
+
+
 def run_arena(sim, params, targets, dt):
     """Success counts {policy: (k, n)} over `targets`; one rollout per target, seed = index (no pseudo-replication)."""
     out = {}
-    for name, pol in POLICIES.items():
-        ks = [rollout_success(sim, params, pol(t, HORIZON, dt, seed=i), t, dt)[0] for i, t in enumerate(targets)]
-        out[name] = (int(sum(ks)), len(ks))
+    for name in POLICIES:
+        ks = policy_outcomes(sim, params, name, targets, dt)
+        out[name] = (int(ks.sum()), len(ks))
     return out

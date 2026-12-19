@@ -177,3 +177,13 @@ def test_fit_mask_ignores_padding():
     b = fit_fn(lumped(NOMINAL), qr_pad, q_pad, LUMPED_FREE, LUMPED_BOUNDS, DT, mask=mask)
     for n in LUMPED_FREE:
         assert getattr(a, n) == pytest.approx(getattr(b, n), rel=1e-6)
+
+
+def test_design_seed_maximizes_min_eig_over_candidates():
+    from reality_bridge.sysid import report
+
+    scores = report.design_scores(8)
+    assert scores[report.design_seed(8)] == max(scores)
+    # the chosen phase design is at least as good as the previous fixed seed 0
+    assert max(scores) >= scores[0]
+    assert len(set(np.round(scores, 12))) > 1  # the search is not a no-op

@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 from scipy.optimize import minimize
-from scipy.stats import binom, spearmanr
+from scipy.stats import binom, pearsonr, spearmanr
 
 ELO_SCALE = 400.0 / math.log(10.0)
 
@@ -61,6 +61,26 @@ def elo_ratings(matches, n_boot=200, seed=0):
 
 def spearman(x, y):
     return float(spearmanr(x, y)[0])
+
+
+def pearson(x, y):
+    return float(pearsonr(x, y)[0])
+
+
+def bootstrap_success_ci(outcomes, n_boot=2000, seed=0, alpha=0.05):
+    """Percentile bootstrap CI for a success rate from per-target booleans.
+
+    Returns (rate, lo, hi). With every outcome equal the interval has zero width, so use wilson_ci
+    alongside it for small or saturated samples.
+    """
+    x = np.asarray(outcomes, dtype=float)
+    n = len(x)
+    if n == 0:
+        raise ValueError("bootstrap_success_ci needs at least one outcome")
+    rng = np.random.default_rng(seed)
+    means = x[rng.integers(0, n, (n_boot, n))].mean(axis=1)
+    lo, hi = np.percentile(means, [100 * alpha / 2, 100 * (1 - alpha / 2)])
+    return float(x.mean()), float(lo), float(hi)
 
 
 def mmrv(sim_scores, real_scores):

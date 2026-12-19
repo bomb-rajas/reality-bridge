@@ -54,6 +54,27 @@ def grid_search(grid, lo, hi, voxel, task, ds, psis):
     return out
 
 
+def rig_objectives(grid, lo, hi, voxel, task, world, ds, psis):
+    """(overlap, union) matrices over the (separation, yaw) grid.
+
+    overlap: fraction of task points reached by both arms. union: reach volume of the rig, the fraction
+    of world points reached by either arm times the volume of the box [lo, hi] (m^3).
+    """
+    box = float(np.prod(np.asarray(hi, float) - np.asarray(lo, float)))
+    overlap = np.zeros((len(ds), len(psis)))
+    union = np.zeros_like(overlap)
+    for i, d in enumerate(ds):
+        for j, psi in enumerate(psis):
+            left, right = rig_bases(d, psi)
+            l_task = reachable_mask(grid, lo, hi, voxel, left, task)
+            r_task = reachable_mask(grid, lo, hi, voxel, right, task)
+            overlap[i, j] = (l_task & r_task).mean()
+            l_w = reachable_mask(grid, lo, hi, voxel, left, world)
+            r_w = reachable_mask(grid, lo, hi, voxel, right, world)
+            union[i, j] = (l_w | r_w).mean() * box
+    return overlap, union
+
+
 def best_mount(matrix, ds, psis):
     """(d, psi, overlap) at the grid argmax."""
     i, j = np.unravel_index(np.argmax(matrix), matrix.shape)

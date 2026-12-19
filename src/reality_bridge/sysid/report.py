@@ -11,6 +11,7 @@ are not separable from each other; see test_armature_flagged_as_degenerate.
 from __future__ import annotations
 
 import dataclasses
+import functools
 
 import numpy as np
 
@@ -59,8 +60,25 @@ def _excitation_stats(q_ref, params):
     }
 
 
+N_DESIGN = 16  # phase-seed candidates for the fit excitation
+
+
+def design_scores(n=N_DESIGN):
+    """Min normalized FIM eigenvalue of each candidate fit multisine (phase seed 0..n-1) at the NOMINAL prior.
+
+    Training excitation and nominal prior only: no held-out trajectory and no pseudo-real truth is used.
+    Frequencies are fixed (FIT_FREQS); only the random phases are searched (E-optimal over phases).
+    """
+    return [_excitation_stats(multisine(T_FIT, DT, FIT_FREQS, seed=s, amp=0.5), lumped(NOMINAL))["min_eig"] for s in range(n)]
+
+
+@functools.lru_cache(maxsize=None)
+def design_seed(n=N_DESIGN):
+    return int(np.argmax(design_scores(n)))
+
+
 def _scenario(true_params, seed):
-    q_ref_fit = multisine(T_FIT, DT, FIT_FREQS, seed=seed, amp=0.5)
+    q_ref_fit = multisine(T_FIT, DT, FIT_FREQS, seed=design_seed(), amp=0.5)
     q_meas_fit = _measure(true_params, q_ref_fit, seed=seed + 1)
     held = {
         "step": steps(T_HELD, DT, amp=0.5, period=1.0),

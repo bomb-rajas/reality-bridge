@@ -17,6 +17,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
 from reality_bridge.workspace import camera as cam_mod  # noqa: E402
+from reality_bridge.workspace.pareto import non_dominated_ranks  # noqa: E402
 from reality_bridge.workspace import handeye, mounting  # noqa: E402
 from reality_bridge.workspace.reach import (  # noqa: E402
     PLACEHOLDER_SO101_LIKE as SPEC, fk_chain, occupancy, planar_chain, sample_joints, tool_points,
@@ -168,6 +169,29 @@ def plot_handeye(rows):
     plt.close(fig)
 
 
+def pareto_study():
+    """Pareto front over (task overlap, rig reach volume) at 400k and 1.6M reach samples.
+
+    Front membership is compared across the two sample counts; if the sets differ, the front is sample-limited.
+    """
+    print("== mount Pareto front: maximize task overlap and rig reach volume (union of both arms, world box) ==")
+    task = mounting.box_points(TASK_LO, TASK_HI, TASK_SHAPE)
+    world = mounting.box_points(LO, HI, np.round((HI - LO) / 0.02).astype(int) + 1)
+    fronts = {}
+    for n in (N_REACH, 4 * N_REACH):
+        grid = occupancy(tool_points(SPEC, n, SEED), LO, HI, VOXEL)
+        ov, un = mounting.rig_objectives(grid, LO, HI, VOXEL, task, world, DS, PSIS)
+        flat = np.stack([ov.ravel(), un.ravel()], axis=1)
+        front = np.flatnonzero(non_dominated_ranks(flat) == 0)
+        fronts[n] = set(front.tolist())
+        print(f"N={n}: front {len(front)} of {len(flat)} mounts (world grid {len(world)} points, voxel 0.02 m)")
+        for k in front[np.argsort(-flat[front, 1])]:
+            i, j = np.unravel_index(k, ov.shape)
+            print(f"  d={DS[i]:.2f} m psi={np.rad2deg(PSIS[j]):5.1f} deg overlap={100 * ov[i, j]:5.1f}% reach volume={1000 * un[i, j]:6.1f} L")
+    same = fronts[N_REACH] == fronts[4 * N_REACH]
+    print(f"front identical at {N_REACH} and {4 * N_REACH} samples: {same}" + ("" if same else " (sample-limited, do not report as converged)"))
+
+
 def main():
     ASSETS.mkdir(exist_ok=True)
     grid = reach_study(SEED)
@@ -180,6 +204,7 @@ def main():
     plot_handeye(rows)
     for f in ("workspace_overlap.png", "workspace_camera_occlusion.png", "workspace_hand_eye_error.png"):
         print("wrote", rel(ASSETS / f))
+    pareto_study()
     return 0
 
 

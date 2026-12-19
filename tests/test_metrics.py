@@ -72,3 +72,33 @@ def test_elo_wins_with_draws_ranks_first():
     matches = [("A", "B", 1.0)] * 6 + [("A", "B", 0.5)] * 4 + [("B", "A", 1.0)] * 1
     res = elo_ratings(matches, n_boot=20, seed=0)
     assert res["A"][0] > res["B"][0]
+
+
+def test_pearson_perfect_and_reversed():
+    from reality_bridge.arena.metrics import pearson
+
+    assert pearson([1, 2, 3], [10, 20, 30]) == pytest.approx(1.0)
+    assert pearson([1, 2, 3], [3, 2, 1]) == pytest.approx(-1.0)
+
+
+def test_pearson_known_value():
+    from reality_bridge.arena.metrics import pearson
+
+    # x=[1,2,3,4], y=[1,3,2,4]: cov=1.0, var_x=5, var_y=5 -> r=0.8
+    assert pearson([1, 2, 3, 4], [1, 3, 2, 4]) == pytest.approx(0.8)
+
+
+def test_bootstrap_success_ci_contains_rate_and_is_seeded():
+    from reality_bridge.arena.metrics import bootstrap_success_ci
+
+    out = np.array([1] * 27 + [0] * 13, dtype=bool)
+    rate, lo, hi = bootstrap_success_ci(out, n_boot=500, seed=3)
+    assert rate == pytest.approx(0.675)
+    assert lo <= rate <= hi
+    assert bootstrap_success_ci(out, n_boot=500, seed=3) == (rate, lo, hi)
+
+
+def test_bootstrap_success_ci_all_success_is_degenerate():
+    from reality_bridge.arena.metrics import bootstrap_success_ci
+
+    assert bootstrap_success_ci([True] * 40, n_boot=100) == (1.0, 1.0, 1.0)

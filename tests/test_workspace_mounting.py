@@ -1,5 +1,6 @@
 """Bimanual mounting: rig placement, overlap fraction, grid search."""
 import numpy as np
+import pytest
 
 from reality_bridge.workspace.mounting import (
     best_mount,
@@ -7,6 +8,7 @@ from reality_bridge.workspace.mounting import (
     evaluate_mount,
     grid_search,
     rig_bases,
+    rig_objectives,
 )
 from reality_bridge.workspace.reach import PLACEHOLDER_SO101_LIKE, occupancy, tool_points
 
@@ -42,3 +44,14 @@ def test_best_mount_is_at_least_every_grid_entry():
     d, psi, value = best_mount(mat, ds, psis)
     assert value == mat.max() >= mat.min()
     assert np.isclose(mat[np.argmin(abs(ds - d)), np.argmin(abs(psis - psi))], value)
+
+
+def test_rig_objectives_match_single_mount_overlap():
+    grid = _reach_grid()
+    world = box_points(LO, HI, (5, 5, 5))
+    ds, psis = np.array([0.1, 0.5]), np.array([0.0, np.pi / 2])
+    ov, un = rig_objectives(grid, LO, HI, VOXEL, TASK, world, ds, psis)
+    assert ov.shape == un.shape == (2, 2)
+    assert np.all((ov >= 0) & (ov <= 1)) and np.all(un >= 0)
+    left, right = rig_bases(0.1, np.pi / 2)
+    assert ov[0, 1] == pytest.approx(evaluate_mount(grid, LO, HI, VOXEL, TASK, left, right)[0])

@@ -12,14 +12,16 @@ if str(ROOT / "src") not in sys.path:
 
 import numpy as np  # noqa: E402
 
-from reality_bridge.arena.metrics import mmrv, spearman, wilson_ci  # noqa: E402
-from reality_bridge.arena.one_dof import HORIZON, POLICIES, run_arena  # noqa: E402
+from reality_bridge.arena.blind import analyze, assign_labels, collect  # noqa: E402
+from reality_bridge.arena.metrics import mmrv, pearson, spearman, wilson_ci  # noqa: E402
+from reality_bridge.arena.one_dof import HORIZON, POLICIES, policy_outcomes, run_arena  # noqa: E402
 from reality_bridge.sysid import report  # noqa: E402
 from reality_bridge.sysid.excitation import chirp_ref, steps  # noqa: E402
 from reality_bridge.sysid.mj_joint import simulate_mj  # noqa: E402
 from reality_bridge.sysid.plant import DT, lumped, simulate  # noqa: E402
 
 TARGETS = np.linspace(0.2, 1.8, 40)
+BLIND_SEED = 0
 
 
 def analytic(p, r, dt):
@@ -64,7 +66,26 @@ def main() -> int:
     for src in ("nominal_sim", "calibrated_sim"):
         s = [rates[src][k] for k in names]
         print("%s vs pseudo_real: spearman %.3f  mmrv %.3f" % (src, spearman(s, real), mmrv(s, real)))
+    for src in ("nominal_sim", "calibrated_sim"):
+        s = [rates[src][k] for k in names]
+        print("%s vs pseudo_real: pearson %.4f" % (src, pearson(s, real)))
+    blind_section(sources)
     return 0
+
+
+def blind_section(sources):
+    """Blind A/B: labels from a seeded shuffle; collection sees labels only; results unblinded after collection."""
+    print("\n== BLIND A/B (labels P0..P4 from seed %d; unblinded after collection): Wilson 95%%, bootstrap 95%% on rate, Elo (bootstrap over matches), McNemar per pair ==" % BLIND_SEED)
+    for src, (sim, p) in sources.items():
+        mapping = assign_labels(list(POLICIES), BLIND_SEED)
+        outcomes = collect(mapping, lambda name: policy_outcomes(sim, p, name, TARGETS, DT))
+        per, pairs = analyze(outcomes, mapping, seed=BLIND_SEED)
+        print(src)
+        for name, st in per.items():
+            print("  %-14s %2d/%d  Wilson [%.3f, %.3f]  boot [%.3f, %.3f]  Elo %7.1f [%7.1f, %7.1f]" % (
+                name, st["k"], st["n"], *st["wilson"], *st["boot"], *st["elo"]))
+        for a, b, a_only, b_only, pv in pairs:
+            print("  %s vs %s: a-only %2d, b-only %2d, McNemar p %.4f" % (a, b, a_only, b_only, pv))
 
 
 if __name__ == "__main__":
