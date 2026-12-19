@@ -162,3 +162,18 @@ def test_command_delay_equals_shifted_reference():
     q_delay, _ = simulate(dataclasses.replace(TRUTH, delay_steps=d), qr, DT)
     q_shift, _ = simulate(TRUTH, shifted, DT)
     assert np.allclose(q_delay, q_shift)
+
+
+def test_fit_mask_ignores_padding():
+    # a padded batch with garbage in the masked-out tail must give the same fit as the unpadded data
+    from reality_bridge.sysid.fit import fit as fit_fn
+
+    qr = multisine(4.0, DT, [0.4, 0.9, 1.6, 2.4], seed=0, amp=0.5)
+    q_meas, _ = simulate(TRUTH, qr, DT)
+    qr_pad = np.concatenate([qr, np.full(50, qr[-1])])
+    q_pad = np.concatenate([q_meas, np.full(50, 99.0)])
+    mask = np.arange(qr_pad.size) < qr.size
+    a = fit_fn(lumped(NOMINAL), qr, q_meas, LUMPED_FREE, LUMPED_BOUNDS, DT)
+    b = fit_fn(lumped(NOMINAL), qr_pad, q_pad, LUMPED_FREE, LUMPED_BOUNDS, DT, mask=mask)
+    for n in LUMPED_FREE:
+        assert getattr(a, n) == pytest.approx(getattr(b, n), rel=1e-6)

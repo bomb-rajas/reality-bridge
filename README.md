@@ -104,7 +104,7 @@ elo pi2 = 1362.4 [1160.6, 1483.7]
 assertions passed: min held-out RMSE reduction = 97.0% (>= 50%; under mismatch 90.5%); multisine min FIM eigenvalue 0.0333 > ramp 0.000125
 ```
 
-Pytest: `.venv/bin/python -m pytest -q` gives `29 passed in 1.35s`.
+Pytest: `.venv/bin/python -m pytest -q` gives `33 passed in 3.05s` (includes the real-data shape test, which ran because `data/` is present).
 
 Reading the numbers:
 - **Lumped parameters.** Dividing the equation of motion by I = inertia + armature leaves Kp/I, (Kd+damping)/I and frictionloss/I as the only identifiable combinations (`plant.lumped`). The fit identifies these three and reports them against the lumped truths. Recovery in the smoke run: Kp 37.0329 vs 37.0370, Kd 4.0263 vs 4.0278, frictionloss 0.5585 vs 0.5556.
@@ -122,9 +122,71 @@ Arena notes:
 - `elo_ratings` uses a Bradley-Terry logistic fit with a ridge term 1e-3 * sum(theta^2) (gradient 2e-3 * theta) in `_bt_fit`. The ridge fixes the scale (ratings are re-centred to mean 0), keeps undefeated or perfect records finite, and shrinks ratings slightly toward 1500. Draws are score 0.5.
 - `mcnemar_exact(b, c)` is the two-sided exact binomial test, `min(1, 2 * binom.cdf(min(b, c), b + c, 0.5))`; `mcnemar_exact(7, 2) = 0.1797` equals `scipy.stats.binomtest(2, 9).pvalue`.
 
+## Real data
+
+Source: [`lerobot/svla_so101_pickplace`](https://huggingface.co/datasets/lerobot/svla_so101_pickplace), license apache-2.0. 50 teleoperation episodes, 11939 frames, 30 fps, 6 joints. Columns used: `action` (commanded joint target, leader arm) and `observation.state` (measured follower position). The dataset is gitignored under `data/`.
+
+Download (not re-run in this session; the data was already present):
+
+```
+hf download lerobot/svla_so101_pickplace --repo-type dataset --include "data/*" --include "meta/*" --local-dir data/svla_so101_pickplace
+```
+
+Run: `.venv/bin/python scripts/real_sysid.py` (CPU, 1.6 s of CPU time in the run below). Loader: `reality_bridge.sysid.adapters.load_lerobot_joint_log`.
+
+Output, copied from that run:
+
+```
+start offset measured-minus-commanded at frame 0, all 50 episodes (stored units): shoulder_pan mean=0.23 max|.|=7.28, shoulder_lift mean=0.47 max|.|=0.83, elbow_flex mean=-0.56 max|.|=0.89, wrist_flex mean=-0.10 max|.|=0.58, wrist_roll mean=-0.21 max|.|=2.93
+dataset: data/svla_so101_pickplace; dt=0.033333 s (median timestamp step); units: stored dataset units (unconfirmed; treated as degrees only for the rad conversion)
+gripper (index 5) excluded: when grasping, the object blocks the follower, so measured != commanded regardless of the plant, and there is no contact or current signal
+fit: episodes 0-34 (35); held-out: episodes 35-49 (15)
+
+held-out RMSE (stored dataset units, free-run, 15 episodes), fitted params and bounds check
+joint                Kp       Kd      fric |  nominal   fitted    fit+bias state=action  persistence
+shoulder_pan    102.233   13.068     0.335 |    3.961    0.388       0.385        7.969        2.012
+shoulder_lift    93.756   11.677     0.846 |    3.842    1.017       0.664        5.976        1.504
+elbow_flex      117.829   13.295     4.650 |    3.965    1.871       1.229        5.280        1.152
+wrist_flex      116.730   13.993     1.054 |    3.198    0.392       0.395        3.620        0.935
+wrist_roll      107.340   13.516     0.225 |    2.043    0.256       0.255        3.701        0.932
+pooled                                     |    3.481    0.991       0.681        5.548        1.370
+bias ablation (fit+bias, bias units rad/s^2 under the pi/180 assumption): shoulder_pan=-0.035, shoulder_lift=1.456, elbow_flex=3.521, wrist_flex=0.171, wrist_roll=-0.052
+
+FIM on training data at fitted params (normalized, unit-free; params Kp, Kd, frictionloss)
+shoulder_pan   real       eig=[0.029  0.2922 2.6787] cond=92.2 max|corr|=0.9284
+shoulder_pan   multisine  eig=[0.0774 0.3212 2.6014] cond=33.6 max|corr|=0.8215
+shoulder_lift  real       eig=[0.0545 0.2945 2.651 ] cond=48.6 max|corr|=0.8694
+shoulder_lift  multisine  eig=[0.0849 0.3348 2.5802] cond=30.4 max|corr|=0.8162
+elbow_flex     real       eig=[2.9067e-03 2.2958e-02 2.9741e+00] cond=1.02e+03 max|corr|=0.8892
+elbow_flex     multisine  eig=[0.1083 0.2287 2.6629] cond=24.6 max|corr|=0.6937
+wrist_flex     real       eig=[0.0528 0.2283 2.7189] cond=51.5 max|corr|=0.8424
+wrist_flex     multisine  eig=[0.09   0.2841 2.6259] cond=29.2 max|corr|=0.7722
+wrist_roll     real       eig=[0.0311 0.2252 2.7437] cond=88.4 max|corr|=0.9037
+wrist_roll     multisine  eig=[0.0779 0.308  2.6141] cond=33.5 max|corr|=0.8150
+
+elapsed CPU: 1.6 s
+```
+
+Reading the numbers:
+- **Fitted vs trivial baselines.** On held-out episodes the fitted free-run plant beats `state=action` on every joint (pooled 0.991 vs 5.548, stored units) and beats the one-step persistence reference pooled (0.991 vs 1.370). It also beats the repo's nominal parameters (pooled 3.481). Against the persistence reference, the fit is better on four joints but not on elbow_flex (1.871 vs 1.152; fit+bias 1.229), so the claim does not hold per joint for elbow_flex. `persistence` uses the measured previous sample, so it is a one-step reference, not a commanded-to-measured model; the comparison with the fitted plant is informative but not like-for-like.
+- **Bias helps where gravity acts.** A constant `bias` term lowers pooled error to 0.681, mostly on shoulder_lift and elbow_flex. A constant offset is a crude stand-in for configuration-dependent gravity torque, which is not modelled.
+- **Identifiability, split by joint.** Only the three lumped parameters Kp, Kd, frictionloss are fitted. The real-data FIM condition number is 1.6 to 2.7 times the multisine's on four joints (shoulder_pan 92 vs 34, shoulder_lift 49 vs 30, wrist_flex 52 vs 29, wrist_roll 88 vs 34). On elbow_flex it is about 41 times worse (1020 vs 25). Max |correlation| is 0.84 to 0.93 on real data against 0.69 to 0.82 for the multisine. The data are teleop motion, not excitation, so the conditioning is worse than a designed experiment on every joint and much worse on elbow_flex.
+- **No fitted value hit a bound.** Bounds were wide (Kp in [0.5, 1000]) on purpose; none were reached.
+
+Caveats:
+- **Teleop, not excitation.** The motions are operator-driven pick-and-place, with narrow and correlated frequency content. This is not a designed identification experiment.
+- **Position only.** No torque or current is logged, so armature, damping and Kp remain non-separable (see `plant.lumped` and the FIM output below).
+- **SO-101 follower controller unmodelled.** The servo's internal position controller and its motion profile are not in the model. Kp, Kd and frictionloss are effective parameters of whatever the follower does, not physical quantities.
+- **Units not verified.** The task treats the stored values as degrees. That is an assumption, not a checked fact. In `file-000.parquet` the commanded `shoulder_lift` hits exactly -100 in 12 frames and `elbow_flex` hits exactly 100 in 58 frames, which looks like LeRobot's normalized [-100, 100] range rather than degrees. The printed RMSE, offset and baseline figures are in the stored (native) dataset units: the adapter's pi/180 conversion is undone before the error is printed, so no 180/pi factor applies. The fitted rows are produced under the degree assumption, and the fitted Kp, Kd, frictionloss and bias are in the rad-based model, so their absolute scale depends on it. The friction term uses tanh(v/0.05 rad/s) and `bias` has absolute units, so the PD fit does not rescale simply. The fitted-vs-baseline comparisons are therefore not guaranteed to hold if the unit differs.
+- **Robot type.** `meta/info.json` records `robot_type: so100_follower` while the dataset is named SO-101.
+- **Gripper excluded** (reason in the output header). Grasping blocks the follower, so measured differs from commanded whatever the plant does.
+- **Initial state.** Simulation starts from the commanded position at each episode start. The measured start differs from it by up to 7.28 (shoulder_pan) and 2.93 (wrist_roll), in stored units across the 50 episodes, per the start-offset line in the output above. The free run does not correct for this.
+- **Not hardware validation.** These numbers show that a fitted lumped model predicts this logged teleop data better than the trivial baselines above. They do not establish hardware sysid, and the fit is local (single start at `lumped(NOMINAL)`).
+
 ## Layout
 
-- `src/reality_bridge/sysid/`: plant (with `lumped`), excitation, fit, identifiability, report
+- `src/reality_bridge/sysid/`: plant (with `lumped`), excitation, fit, identifiability, report, adapters (LeRobot parquet loader)
+- `scripts/real_sysid.py`: lumped fit on the SO-101 teleop log, held-out RMSE and FIM (see Real data)
 - `src/reality_bridge/arena/metrics.py`
 - `tests/`: sysid and metrics tests
 - `scripts/smoke.py`: end-to-end run; writes `assets/sysid_heldout_overlay.png` and `assets/sysid_before_after.png`
