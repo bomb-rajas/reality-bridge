@@ -15,8 +15,11 @@ flowchart LR
   subgraph synthetic [Synthetic MuJoCo check, optional extra sim]
     mjj[sysid.mj_joint] --> arena1[arena.one_dof]
   end
+  subgraph joints [Multi-joint driver, svla]
+    jf[sysid.joints.fit_joint] --> exp[sysid.export: MJCF, JSON, YAML]
+    jf --> plot[assets/sim_vs_real_heldout.png]
+  end
   subgraph planned [Planned]
-    exp[exporters: MJCF, JSON, YAML]
     ws[workspace: FK/Jacobian/IK, Pareto, hand-eye]
     suite[MuJoCo task suite and domain-shift twins]
   end
@@ -50,7 +53,9 @@ sysid
 - [x] Finite-difference sensitivity Jacobian, FIM eigen-spectrum with condition number and smallest-eigenvalue direction, correlation matrix, Cramér-Rao std over identifiable directions, rank-deficiency flags (`sysid/identifiability.py`; tests: collinear pair flagged, armature degeneracy flagged, well-conditioned set not flagged, CR excludes dropped direction)
 - [x] Held-out before/after report on a synthetic pseudo-real plant, noise-only and with model mismatch (`sysid/report.py`; smoke assertions, same-seed determinism test)
 - [ ] Bootstrap CIs on held-out error
-- [ ] Exporters: MJCF patch, JSON, Isaac-style YAML (the MJCF string is built in memory by `mj_joint.xml`; no file export)
+- [x] Exporters: standalone MJCF model per joint (`sysid/export.py:mjcf_model`; tests: identified values present, replay of the exported MJCF in MuJoCo matches `mj_joint.simulate_mj` to 1e-12 on a synthetic trajectory; the real-data replay is in the six-joint section), JSON and plain YAML (`to_dict`, `to_json`, `to_yaml`; tests: exact YAML text, JSON round trip). Not done: an Isaac Sim SysID schema, and no external importer has read these files
+- [x] Multi-joint fit driver: all six SO-101 joints in one command with a summary table (`scripts/fit_all_joints.py`, `sysid/joints.py`; tests: synthetic lumped recovery within 3%, held-out improvement, real arm-joint held-out improvement when data is present)
+- [x] Sim-vs-real trajectory plot on a held-out episode, six joints (`assets/sim_vs_real_heldout.png`, written by `scripts/fit_all_joints.py`; visual check only, no pixel test)
 - [partial] Log adapter: LeRobot parquet only (`adapters.load_lerobot_joint_log`); no CSV, MCAP or Franka loader
 
 workspace
@@ -130,11 +135,11 @@ Reading the numbers:
 
 Command: `.venv/bin/python scripts/real_sysid.py --dataset koch`. Same protocol as svla (lumped fit, free run, held-out episodes). The robot type is not recorded, and motor_5 (gripper) is excluded by the same argument as svla; that exclusion is assumed, not checked. Units are unconfirmed.
 
-Output, copied from that run:
+Output, copied from that run (absolute path shortened):
 
 ```
 start offset measured-minus-commanded at frame 0, all 102 episodes (stored units): motor_0 mean=-0.04 max|.|=3.87, motor_1 mean=-2.52 max|.|=3.25, motor_2 mean=2.96 max|.|=3.78, motor_3 mean=1.37 max|.|=4.48, motor_4 mean=0.06 max|.|=0.70
-dataset: /Users/pimp_juice/Documents/Miko/datasets/koch_pick_place_1_lego; dt=0.033333 s (median timestamp step); units: stored dataset units (unconfirmed; treated as degrees only for the rad conversion)
+dataset: ../datasets/koch_pick_place_1_lego; dt=0.033333 s (median timestamp step); units: stored dataset units (unconfirmed; treated as degrees only for the rad conversion)
 gripper (index 5) excluded: when grasping, the object blocks the follower, so measured != commanded regardless of the plant, and there is no contact or current signal
 fit: episodes 0-70 (71); held-out: episodes 71-101 (31)
 
@@ -176,11 +181,11 @@ Source: [`lerobot/svla_so101_pickplace`](https://huggingface.co/datasets/lerobot
 
 Command: `.venv/bin/python scripts/real_sysid.py --dataset svla` (CPU, 2.4 s of CPU time in the run below). Loader: `reality_bridge.sysid.adapters.load_lerobot_joint_log`.
 
-Output, copied from that run:
+Output, copied from that run (absolute path shortened):
 
 ```
 start offset measured-minus-commanded at frame 0, all 50 episodes (stored units): shoulder_pan mean=0.23 max|.|=7.28, shoulder_lift mean=0.47 max|.|=0.83, elbow_flex mean=-0.56 max|.|=0.89, wrist_flex mean=-0.10 max|.|=0.58, wrist_roll mean=-0.21 max|.|=2.93
-dataset: /Users/pimp_juice/Documents/Miko/reality-bridge/data/svla_so101_pickplace; dt=0.033333 s (median timestamp step); units: stored dataset units (unconfirmed; treated as degrees only for the rad conversion)
+dataset: data/svla_so101_pickplace; dt=0.033333 s (median timestamp step); units: stored dataset units (unconfirmed; treated as degrees only for the rad conversion)
 gripper (index 5) excluded: when grasping, the object blocks the follower, so measured != commanded regardless of the plant, and there is no contact or current signal
 fit: episodes 0-34 (35); held-out: episodes 35-49 (15)
 
@@ -225,6 +230,33 @@ Caveats:
 - **Gripper excluded** (reason in the output header).
 - **Initial state.** Simulation starts from the commanded position at each episode start. The measured start differs by up to 7.28 (shoulder_pan) and 2.93 (wrist_roll), in stored units.
 - **Not hardware validation.** These numbers show that a fitted lumped model predicts this logged teleop data better than the trivial baselines above. They do not establish hardware sysid.
+
+## Six-joint driver and exports (svla)
+
+Command: `.venv/bin/python scripts/fit_all_joints.py` (CPU; `time` on the last run: 10.558 s wall, 7.95 s user). Same protocol as `real_sysid.py`: lumped (Kp, Kd, frictionloss) fitted on episodes 0-34, held-out RMSE on 35-49, stored units. All six joints are fitted; the gripper is contact-affected (see the gripper note above), so it is left out of the pooled row. The arm rows and pooled numbers match the `real_sysid.py` run in the real-data section. The `mjcf` column replays each exported MJCF file in MuJoCo on the same held-out episodes (RMSE against the measured trajectory); it is `n/a` if mujoco is not installed.
+
+Output, copied from that run:
+
+```
+svla_so101_pickplace: fit episodes 0-34, held-out 35-49, dt=0.033333 s; RMSE in stored units (unconfirmed deg)
+joint                Kp       Kd      fric |   nominal    fitted      mjcf  reduction  note
+shoulder_pan    102.233   13.068     0.335 |     3.961     0.388     0.386      90.2%  
+shoulder_lift    93.756   11.677     0.846 |     3.842     1.017     1.042      73.5%  
+elbow_flex      116.442   13.133     4.582 |     3.965     1.871     1.709      52.8%  
+wrist_flex      116.730   13.993     1.054 |     3.198     0.392     0.396      87.7%  
+wrist_roll      107.340   13.516     0.225 |     2.043     0.256     0.253      87.5%  
+arm pooled                                 |     3.481     0.990     0.935      71.5%  pooled over the 5 arm joints
+gripper         143.089   19.184     4.183 |     3.682     2.574     2.319      30.1%  contact-affected (excluded from pooled)
+```
+
+Files written by the same command:
+- `build/exports/so101_lumped.json` and `build/exports/so101_lumped.yaml`: lumped Kp, Kd, frictionloss per joint, with the units note. `build/` is gitignored.
+- `build/exports/so101_lumped_mjcf/<joint>.xml`: one standalone MJCF model per joint, in the lumped canonical form (inertia 1, armature 0, damping 0). The values are per unit inertia, so these files are not a drop-in patch for an SO-101 MJCF that has real link inertias.
+- `assets/sim_vs_real_heldout.png`: held-out episode 35, measured vs commanded vs nominal sim vs fitted sim, all six joints.
+
+Reading the numbers:
+- **Gripper.** The grasp plateau (measured near 7 while commanded near 1.5, read by eye from the plot) is the object blocking the follower, so the gripper fit mostly describes contact, not the plant. Its exported values should not be used as a gripper model.
+- **Export replay differs from the fit.** On held-out data the replayed MJCF is close to but not the same as the fitted analytic sim: arm pooled 0.935 (mjcf) vs 0.990 (fitted), and per joint the gap is up to 0.162 in stored units (elbow_flex 1.709 vs 1.871). The gripper is 2.319 vs 2.574. The likely causes (MuJoCo's own friction model, and the delay that the MJCF does not encode) were not tested. No other simulator or importer has read the files. The units follow the same unconfirmed pi/180 assumption as the rest of the real-data section.
 
 ## Synthetic MuJoCo parity and arena
 
@@ -311,11 +343,11 @@ Reading the numbers (sysid core):
 - **Model mismatch.** Under `delay_steps=2`, `friction_eps=0.02`, the reduction is still 90.5% and 92.5%, with after-RMSE about 2.9x and 2.6x the noise floor. The lumped estimates are biased (Kp about 1.8% low, frictionloss about 9% low).
 - **Arena metrics.** `mmrv` counts a sim tie (ds == 0) against a real difference as a violation (ds*dr <= 0). This is the convention requested for this repo; it was not checked against SIMPLER's source, which is not available offline. `mcnemar_exact(b, c)` is the two-sided exact binomial test; `mcnemar_exact(7, 2) = 0.1797` equals `scipy.stats.binomtest(2, 9).pvalue`.
 
-Pytest: `.venv/bin/python -m pytest -q` gives `49 passed in 4.04s` (the real-data shape test runs because `data/` is present; the MuJoCo tests run because the `sim` extra is installed).
+Pytest: `.venv/bin/python -m pytest -q` gives `56 passed in 15.95s` (last run; wall time varies between runs) (49 earlier tests plus 7 for the joint driver and exporters) (the real-data shape test runs because `data/` is present; the MuJoCo tests run because the `sim` extra is installed).
 
 ## Pending physical hardware
 
-Not run. No SO-101 or Franka hardware was used. The real-data numbers above come from logged teleop data, not from excitation experiments on hardware. Exporters (MJCF file, JSON, Isaac-style YAML), a CSV/Parquet/MCAP adapter for other logs, and the excitation protocol for a designed experiment are not implemented.
+Not run. No SO-101 or Franka hardware was used. The real-data numbers above come from logged teleop data, not from excitation experiments on hardware. MJCF, JSON and plain YAML exports exist (see the six-joint section). An Isaac Sim SysID schema, a CSV/Parquet/MCAP adapter for other logs, and the excitation protocol for a designed experiment are not implemented.
 
 ## Unverified
 
@@ -325,6 +357,8 @@ Not run. No SO-101 or Franka hardware was used. The real-data numbers above come
 - MuJoCo parity is partly circular (same lumped structure as the analytic fit).
 - Units of both datasets are unconfirmed; the arm comparison uses only dimensionless quantities.
 - ponytail-review and ponytail-audit were not run.
+- Exports have not been read by Isaac Sim or any other importer; only MuJoCo loads the MJCF files.
+- The gripper is fitted in the six-joint driver but is contact-affected; its values are not a gripper model.
 
 ## Layout
 
@@ -334,4 +368,6 @@ Not run. No SO-101 or Franka hardware was used. The real-data numbers above come
 - `scripts/real_sysid.py --dataset svla|koch`: lumped per-joint fit on LeRobot logs, held-out RMSE, FIM
 - `scripts/basin_ci.py`: DE vs local basin study on synthetic and svla, bootstrap vs Cramér-Rao
 - `scripts/sim_arena.py`: synthetic MuJoCo parity and policy arena (needs `sim` extra)
-- `tests/`: sysid, optimizers, lag, mujoco joint, metrics tests
+- `scripts/fit_all_joints.py`: six-joint lumped fit, summary table, exports to `build/exports/`, `assets/sim_vs_real_heldout.png`
+- `sysid/joints.py`: per-joint fit and held-out residuals used by the driver; `sysid/export.py`: MJCF model, JSON and YAML writers
+- `tests/`: sysid, optimizers, lag, mujoco joint, metrics, adapters, joint driver and exporter tests
