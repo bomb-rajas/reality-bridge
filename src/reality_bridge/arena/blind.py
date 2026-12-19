@@ -1,7 +1,9 @@
 """Blind randomized A/B protocol for policy arenas.
 
-Policies are assigned anonymous labels P0..Pn-1 by a seeded shuffle. `collect` receives only the
-label-to-name map and returns outcomes keyed by label; names come back only in `analyze`.
+Policies are assigned anonymous labels P0..Pn-1 by a seeded shuffle. `collect` runs each policy through
+the label map and stores its outcomes under the label; names are attached only in `analyze`. The
+collector still calls the outcome function with the name, so this is label-keyed bookkeeping, not
+information hiding from the code that runs rollouts.
 Rollouts are automated, so this blinds the analysis (no label-driven choices), not a human rater.
 Pairwise results on the same target give Elo matches (win, loss, or 0.5 draw) and McNemar counts.
 """
@@ -17,7 +19,7 @@ def assign_labels(names, seed):
 
 
 def collect(mapping, outcome_fn):
-    """Per-target outcomes {label: bool array}. outcome_fn(name) -> bool array; keys are labels only."""
+    """Per-target outcomes {label: bool array}. outcome_fn(name) -> bool array; results are keyed by label."""
     return {label: np.asarray(outcome_fn(name), dtype=bool) for label, name in sorted(mapping.items())}
 
 

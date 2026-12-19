@@ -102,3 +102,10 @@ def test_bootstrap_success_ci_all_success_is_degenerate():
     from reality_bridge.arena.metrics import bootstrap_success_ci
 
     assert bootstrap_success_ci([True] * 40, n_boot=100) == (1.0, 1.0, 1.0)
+
+
+def test_wilson_zero_successes_has_nonnegative_lower_bound():
+    from reality_bridge.arena.metrics import wilson_ci
+
+    lo, hi = wilson_ci(0, 40)
+    assert lo == 0.0 and 0 < hi < 0.1
