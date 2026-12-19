@@ -7,6 +7,10 @@ import sys
 
 import matplotlib
 
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(ROOT / "src") not in sys.path:  # run without `pip install -e .`
+    sys.path.insert(0, str(ROOT / "src"))
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
@@ -15,7 +19,7 @@ from reality_bridge.arena.metrics import elo_ratings, mcnemar_exact, mmrv, spear
 from reality_bridge.sysid import report  # noqa: E402
 from reality_bridge.sysid.plant import simulate  # noqa: E402
 
-ASSETS = pathlib.Path(__file__).resolve().parents[1] / "assets"
+ASSETS = ROOT / "assets"
 SEED = 0
 
 
@@ -71,12 +75,16 @@ def main() -> int:
 
     # asserts: only what is true in this run
     red = min(out["reduction_pct"].values())
+    red_mis = min(out["mismatch"]["reduction_pct"].values())
     assert red >= 50.0, "held-out RMSE reduction below 50%%: %s" % out["reduction_pct"]
-    for n in out["free"]:
-        assert out["cr_std_multisine"][n] < out["cr_std_ramp"][n], n
+    assert red_mis >= 50.0, "held-out RMSE reduction under mismatch below 50%%: %s" % out["mismatch"]["reduction_pct"]
+    ms_eig = out["excitation"]["multisine"]["min_eig"]
+    ramp_eig = out["excitation"]["ramp"]["min_eig"]
+    assert ms_eig > ramp_eig, (ms_eig, ramp_eig)
     assert lo < 0.5 < hi
     assert sorted(elo, key=lambda n: -elo[n][0])[0] == "pi0"
-    print("\nassertions passed: min held-out RMSE reduction = %.1f%% (>= 50%%); multisine CR std < ramp CR std for all params" % red)
+    print("\nassertions passed: min held-out RMSE reduction = %.1f%% (>= 50%%; under mismatch %.1f%%); "
+          "multisine min FIM eigenvalue %.4g > ramp %.4g" % (red, red_mis, ms_eig, ramp_eig))
     return 0
 
 

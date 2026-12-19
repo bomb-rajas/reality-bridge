@@ -1,11 +1,16 @@
 """Single-joint PD-controlled plant, vectorizable over independent joints.
 
-Dynamics (semi-implicit Euler):
-    tau = Kp*(q_ref - q) - Kd*qd + bias
-    (inertia + armature) * qdd = tau - damping*qd - frictionloss*tanh(qd/FRICTION_EPS)
+Dynamics (explicit velocity update, then position update with the new velocity):
+    tau = Kp*(q_ref[k-1] - q[k-1]) - Kd*qd[k-1] + bias
+    (inertia + armature) * qdd = tau - damping*qd - frictionloss*tanh(qd/friction_eps)
+
+The torque at step k uses q_ref[k-1], not q_ref[k]: the PD term sees the reference one
+sample late. This is a built-in one-step latency on top of `delay_steps`, so the total
+command latency is 1 + delay_steps samples.
 """
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 
 import numpy as np
@@ -23,7 +28,22 @@ class PlantParams:
     Kp: float = 30.0
     Kd: float = 3.0
     bias: float = 0.0
-    delay_steps: int = 0
+    delay_steps: int = 0  # extra pure command delay, in samples, on top of the built-in one-step latency
+    friction_eps: float = FRICTION_EPS  # tanh smoothing width of the Coulomb term (rad/s)
+
+
+def lumped(p: PlantParams) -> PlantParams:
+    """Canonical form with inertia=1, armature=0, damping=0 that gives identical trajectories.
+
+    Dividing the equation of motion by I = inertia + armature leaves only Kp/I, (Kd+damping)/I,
+    bias/I and frictionloss/I, so these four are what the data can identify. Kd and damping
+    enter only through their sum, which is why armature, damping and Kp are not separable.
+    """
+    I = p.inertia + p.armature
+    return dataclasses.replace(
+        p, inertia=1.0, armature=0.0, damping=0.0,
+        Kp=p.Kp / I, Kd=(p.Kd + p.damping) / I, bias=p.bias / I, frictionloss=p.frictionloss / I,
+    )
 
 
 def simulate(params: PlantParams, q_ref, dt: float = DT):
@@ -46,7 +66,7 @@ def simulate(params: PlantParams, q_ref, dt: float = DT):
     q[0], qd[0] = x, v
     for k in range(1, T):
         tau = params.Kp * (qr[k - 1] - x) - params.Kd * v + params.bias
-        acc = (tau - params.damping * v - params.frictionloss * np.tanh(v / FRICTION_EPS)) / I
+        acc = (tau - params.damping * v - params.frictionloss * np.tanh(v / params.friction_eps)) / I
         v = v + dt * acc
         x = x + dt * v
         q[k], qd[k] = x, v

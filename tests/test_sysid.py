@@ -1,21 +1,23 @@
 import dataclasses
 
 import numpy as np
+import pytest
 
 from reality_bridge.sysid.excitation import multisine, slow_ramp
 from reality_bridge.sysid.fit import fit
 from reality_bridge.sysid.identifiability import (
     correlation_matrix,
+    cramer_rao_std,
+    fim_spectrum,
     fisher_information,
     rank_deficient_params,
     sensitivity_jacobian,
 )
-from reality_bridge.sysid.plant import PlantParams, simulate
+from reality_bridge.sysid.plant import PlantParams, lumped, simulate
 
 DT = 0.002
 TRUTH = PlantParams(armature=0.08, damping=0.35, frictionloss=0.6, Kp=40.0, Kd=4.0)
 NOMINAL = PlantParams(armature=0.0, damping=0.1, frictionloss=0.2, Kp=30.0, Kd=4.0)
-BOUNDS = {"armature": (0.0, 0.5), "damping": (0.0, 2.0), "frictionloss": (0.0, 2.0), "Kp": (5.0, 100.0)}
 
 
 def test_static_equilibrium_offset_from_bias():
@@ -33,21 +35,68 @@ def test_vectorized_joints_match_single_joint():
     assert np.allclose(q2[:, 0], q1) and np.allclose(q2[:, 1], q1)
 
 
-def test_parameter_recovery_noise_free():
-    # armature is structurally degenerate with Kp/damping/frictionloss when Kd is fixed (see
-    # test_armature_flagged_as_degenerate), so recovery is checked on the identifiable combinations
+LUMPED_FREE = ["Kp", "Kd", "frictionloss"]
+LUMPED_BOUNDS = {"Kp": (5.0, 100.0), "Kd": (0.0, 20.0), "frictionloss": (0.0, 2.0)}
+
+
+def _fit_lumped(q_meas, qr):
+    return fit(lumped(NOMINAL), qr, q_meas, LUMPED_FREE, LUMPED_BOUNDS, DT)
+
+
+def test_lumped_recovery_noise_free():
+    # only Kp/I, (Kd+damping)/I, frictionloss/I are identifiable, so the fit is over those
     qr = multisine(4.0, DT, [0.4, 0.9, 1.6, 2.4], seed=0, amp=0.5)
     q_meas, _ = simulate(TRUTH, qr, DT)
-    free = ["armature", "damping", "frictionloss", "Kp"]
-    got = fit(NOMINAL, qr, q_meas, free, BOUNDS, DT)
+    got = _fit_lumped(q_meas, qr)
     q_got, _ = simulate(got, qr, DT)
     assert np.sqrt(np.mean((q_got - q_meas) ** 2)) < 1e-4
-    for combo in (
-        lambda p: p.Kp / (p.inertia + p.armature),
-        lambda p: (p.Kd + p.damping) / (p.inertia + p.armature),
-        lambda p: p.frictionloss / (p.inertia + p.armature),
-    ):
-        assert abs(combo(got) - combo(TRUTH)) / combo(TRUTH) < 0.01
+    truth = lumped(TRUTH)
+    for n in LUMPED_FREE:
+        assert abs(getattr(got, n) - getattr(truth, n)) / getattr(truth, n) < 0.01, n
+
+
+def test_lumped_recovery_under_noise():
+    # sensor noise sigma = 0.002 rad (same as report.SIGMA); lumped estimates stay within 5% of truth
+    qr = multisine(4.0, DT, [0.4, 0.9, 1.6, 2.4], seed=0, amp=0.5)
+    q_meas, _ = simulate(TRUTH, qr, DT)
+    q_meas = q_meas + np.random.default_rng(1).normal(0.0, 0.002, q_meas.shape)
+    got = _fit_lumped(q_meas, qr)
+    truth = lumped(TRUTH)
+    for n in LUMPED_FREE:
+        assert abs(getattr(got, n) - getattr(truth, n)) / getattr(truth, n) < 0.05, n
+
+
+def test_scaled_parameter_set_gives_identical_trajectory():
+    # the raw-parameter degeneracy: scaling inertia by s and Kp, Kd+damping, frictionloss by s leaves
+    # every trajectory unchanged (Kd fixed, so damping absorbs the change)
+    qr = multisine(4.0, DT, [0.4, 0.9, 1.6, 2.4], seed=0, amp=0.5)
+    I_true = TRUTH.inertia + TRUTH.armature
+    I_new = 1.0 + 0.5
+    s = I_new / I_true
+    scaled = dataclasses.replace(
+        TRUTH, armature=0.5, Kp=TRUTH.Kp * s, damping=s * (TRUTH.Kd + TRUTH.damping) - TRUTH.Kd,
+        frictionloss=TRUTH.frictionloss * s,
+    )
+    q_a, _ = simulate(TRUTH, qr, DT)
+    q_b, _ = simulate(scaled, qr, DT)
+    assert np.allclose(q_a, q_b, rtol=0, atol=1e-12)
+
+
+def test_lumped_map_preserves_trajectory():
+    qr = multisine(2.0, DT, [0.5, 1.3], seed=3, amp=0.4)
+    p = dataclasses.replace(TRUTH, bias=0.7, delay_steps=3, friction_eps=0.02)
+    assert np.allclose(simulate(p, qr, DT)[0], simulate(lumped(p), qr, DT)[0], rtol=0, atol=1e-12)
+
+
+def test_cramer_rao_excludes_non_identifiable_direction():
+    # diag(4, 0): second param has no sensitivity, so its bound is inf; first is 1/sqrt(4)
+    std = cramer_rao_std(np.diag([4.0, 0.0]))
+    assert std[0] == pytest.approx(0.5) and np.isinf(std[1])
+    # rank-1 FIM: only theta1+theta2 is identifiable, so neither parameter has a bounded std on its own
+    F = np.array([[1.0, 1.0], [1.0, 1.0]])
+    spec = fim_spectrum(F)
+    assert spec["eigenvalues"][0] < 1e-12 and spec["condition_number"] > 1e12
+    assert np.all(np.isinf(cramer_rao_std(F)))
 
 
 def test_armature_flagged_as_degenerate():

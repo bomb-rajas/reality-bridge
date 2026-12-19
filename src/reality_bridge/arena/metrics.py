@@ -11,6 +11,8 @@ ELO_SCALE = 400.0 / math.log(10.0)
 
 
 def wilson_ci(k, n, z=1.96):
+    if n <= 0 or not 0 <= k <= n:
+        raise ValueError("wilson_ci needs n > 0 and 0 <= k <= n; got k=%r, n=%r" % (k, n))
     p = k / n
     denom = 1 + z * z / n
     center = (p + z * z / (2 * n)) / denom
@@ -19,6 +21,9 @@ def wilson_ci(k, n, z=1.96):
 
 
 def _bt_fit(names, idx, matches):
+    # Bradley-Terry logistic NLL with a small ridge 1e-3*sum(theta^2) (gradient 2e-3*theta):
+    # it fixes the scale (theta is re-centred to mean 0) and keeps undefeated or perfect records finite.
+    # The ridge shrinks ratings slightly toward 1500. The 1e-12 terms guard log(0).
     a = np.array([idx[m[0]] for m in matches])
     b = np.array([idx[m[1]] for m in matches])
     s = np.array([m[2] for m in matches], dtype=float)
@@ -40,6 +45,7 @@ def elo_ratings(matches, n_boot=200, seed=0):
     """Bradley-Terry fit on (player_a, player_b, score_a in [0,1]) tuples.
 
     Returns {name: (elo, ci_lo, ci_hi)}; the CI is a percentile bootstrap over matches.
+    Draws are score 0.5. The ridge in _bt_fit applies (see there).
     """
     names = sorted({m[0] for m in matches} | {m[1] for m in matches})
     idx = {n: i for i, n in enumerate(names)}
@@ -61,13 +67,15 @@ def mmrv(sim_scores, real_scores):
     """Mean maximum rank violation (SIMPLER-style).
 
     For policy i: max over j of |real_i - real_j| for pairs whose sim ordering disagrees with the
-    real ordering (strictly opposite signs); 0 if none. Returns the mean over policies.
+    real ordering. A sim tie (ds == 0) with a real difference counts as a violation (ds*dr <= 0), so a
+    tie that the real ordering breaks is penalised. This follows the convention requested for this
+    repo; it was not checked against SIMPLER's source (no network access). Returns the mean over policies.
     """
     s = np.asarray(sim_scores, dtype=float)
     r = np.asarray(real_scores, dtype=float)
     ds = s[:, None] - s[None, :]
     dr = r[:, None] - r[None, :]
-    viol = np.where(ds * dr < 0, np.abs(dr), 0.0)
+    viol = np.where(ds * dr <= 0, np.abs(dr), 0.0)
     return float(viol.max(axis=1).mean())
 
 
